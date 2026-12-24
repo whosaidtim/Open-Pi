@@ -27,7 +27,7 @@ class DiscoveredHost {
   int get hashCode => key.hashCode;
 }
 
-const _multicastChannel = MethodChannel('de.openpi/multicast');
+const _multicastChannel = MethodChannel('de.whosaidtim.openpi/multicast');
 
 Future<void> _acquireMulticastLock() async {
   if (!Platform.isAndroid) return;

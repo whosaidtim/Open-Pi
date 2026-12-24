@@ -1,4 +1,4 @@
-package de.openpi.open_pi
+package de.whosaidtim.openpi
 
 import android.Manifest
 import android.app.Notification
@@ -21,7 +21,7 @@ class MainActivity : FlutterActivity() {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
 
         // --- mDNS: hält WLAN-Multicast für den Netzwerkscan offen ---
-        MethodChannel(messenger, "de.openpi/multicast")
+        MethodChannel(messenger, "de.whosaidtim.openpi/multicast")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "acquire" -> {
@@ -49,7 +49,7 @@ class MainActivity : FlutterActivity() {
             }
 
         // --- Lokale Alarme als Android-Benachrichtigungen ---
-        MethodChannel(messenger, "de.openpi/notifications")
+        MethodChannel(messenger, "de.whosaidtim.openpi/notifications")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "requestPermission" -> {

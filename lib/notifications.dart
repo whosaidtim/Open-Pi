@@ -10,7 +10,7 @@ import 'models.dart';
 /// echte Benachrichtigung (nativer Kanal aus MainActivity). Auf Windows
 /// erscheinen Alarme in der App selbst.
 class AlertNotifications {
-  static const _channel = MethodChannel('de.openpi/notifications');
+  static const _channel = MethodChannel('de.whosaidtim.openpi/notifications');
   bool _ready = false;
 
   Future<void> initialize() async {

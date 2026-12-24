@@ -2,7 +2,7 @@
 
 Alle nennenswerten Änderungen an Open Pi werden in dieser Datei auf Deutsch dokumentiert.
 
-## [1.0.0] – 24.12.2026
+## [1.0] – 24.12.2026
 
 Erste offizielle Version von Open Pi für Android und Windows.
 
