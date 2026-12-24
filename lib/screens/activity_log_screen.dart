@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../models.dart';
 import '../pi_session.dart';
+import '../widgets/formatting.dart';
 import '../widgets/metric_chart.dart';
 
 /// Aktivitätsprotokoll: Verlauf der in dieser Sitzung (und an früheren
@@ -216,11 +217,106 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
                   if (_compare)
                     for (final metric in MetricType.values)
                       _compareCard(context, metric, scheme),
+                  _systemEventsSection(context, scheme),
                 ],
               ),
             ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _systemEventsSection(BuildContext context, ColorScheme scheme) {
+    final events = session.systemEvents.reversed.take(50).toList();
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                'Systemprotokolle seit Systemstart',
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+              const Spacer(),
+              IconButton.filledTonal(
+                tooltip: 'Erneut aus journalctl laden',
+                icon: const Icon(Icons.refresh),
+                onPressed: () => session.loadSystemEvents(),
+              ),
+            ],
+          ),
+          Text(
+            'Drosselung, Unterspannung, Temperaturlimit und OOM-Ereignisse '
+            'werden direkt aus dem Journal des Pi gelesen – auch von vor '
+            'dieser App-Sitzung.',
+            style: TextStyle(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 12),
+          if (events.isEmpty)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Text(
+                  'Keine passenden Ereignisse im Systemprotokoll gefunden. '
+                  'Mit dem Aktualisieren-Button kann der Abruf wiederholt werden.',
+                  style: TextStyle(color: scheme.onSurfaceVariant),
+                ),
+              ),
+            )
+          else
+            Card(
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  for (var i = 0; i < events.length; i++) ...[
+                    if (i > 0)
+                      const Divider(height: 1, indent: 68, endIndent: 16),
+                    ListTile(
+                      leading: Container(
+                        width: 46,
+                        height: 46,
+                        decoration: BoxDecoration(
+                          color: events[i].category == 'Drosselung'
+                              ? const Color(0xFFEF6C00).withValues(alpha: 0.14)
+                              : scheme.errorContainer,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Icon(
+                          events[i].category == 'Drosselung'
+                              ? Icons.speed_outlined
+                              : Icons.memory_outlined,
+                          color: events[i].category == 'Drosselung'
+                              ? const Color(0xFFEF6C00)
+                              : scheme.error,
+                        ),
+                      ),
+                      title: Text(
+                        '${events[i].reason}'
+                        '${events[i].time != null ? ' · ${formatDateTime(events[i].time)}' : ''}',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Text(
+                          events[i].message,
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 11,
+                          ),
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+        ],
       ),
     );
   }

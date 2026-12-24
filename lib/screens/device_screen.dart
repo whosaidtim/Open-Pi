@@ -4,6 +4,7 @@ import '../models.dart';
 import '../pi_session.dart';
 import '../widgets/camera_preview.dart';
 import '../widgets/formatting.dart';
+import '../widgets/throttle_card.dart';
 import 'activity_log_screen.dart';
 import 'metric_detail_screen.dart';
 
@@ -160,6 +161,8 @@ class DeviceScreen extends StatelessWidget {
                       );
                     },
                   ),
+                const SizedBox(height: 16),
+                ThrottleCard(session: session),
                 const SizedBox(height: 16),
                 Card(
                   child: ListTile(

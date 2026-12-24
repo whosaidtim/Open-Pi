@@ -76,6 +76,8 @@ class PiSession extends ChangeNotifier {
     for (final m in MetricType.values) m: <MetricSample>[],
   };
   List<AlertItem> alerts = [];
+  ThrottleStatus throttleStatus = const ThrottleStatus();
+  List<SystemEvent> systemEvents = [];
   List<ServiceItem> services = [];
   List<DockerContainer> containers = [];
   bool? dockerAvailable;
@@ -295,6 +297,7 @@ class PiSession extends ChangeNotifier {
       notifyListeners();
 
       await pollNow();
+      unawaited(loadSystemEvents());
       unawaited(refreshServices());
       unawaited(refreshContainers());
       unawaited(refreshGpio());
@@ -371,6 +374,8 @@ class PiSession extends ChangeNotifier {
       list.clear();
     }
     alerts = [];
+    throttleStatus = const ThrottleStatus();
+    systemEvents = [];
     services = [];
     containers = [];
     dockerAvailable = null;
@@ -486,8 +491,17 @@ free -m 2>/dev/null | awk 'NR==2{print $2,$3,$7} NR==3{print $2,$3}'
 echo __DISK__
 df -m / 2>/dev/null | awk 'NR==2{gsub(/%/,"",$5); print $2,$3,$5}'
 echo __FREQ__
-awk '{printf "%.0f", $1/1000}' /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null
+awk '{print $1}' /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null
 echo
+echo __MAXFREQ__
+awk '{print $1}' /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
+echo
+echo __THROTTLE__
+vcgencmd get_throttled 2>/dev/null
+echo __CLOCK__
+vcgencmd measure_clock arm 2>/dev/null
+echo __VOLT__
+vcgencmd measure_volts core 2>/dev/null
 echo __NET__
 cat /proc/net/dev 2>/dev/null
 ''';
@@ -542,9 +556,41 @@ cat /proc/net/dev 2>/dev/null
         diskPct = parseDouble(diskParts[2]);
       }
 
-      final freq = parseDouble(
-        (sections['FREQ'] ?? '').trim().split('\n').first,
+      // scaling_cur_freq liefert je nach Kernel Hz oder kHz – robust normieren.
+      final freq = _toGhz(
+        parseDouble((sections['FREQ'] ?? '').trim().split('\n').first),
       );
+      final maxFreq = _toGhz(
+        parseDouble((sections['MAXFREQ'] ?? '').trim().split('\n').first),
+      );
+
+      // Drosselungs-Status von vcgencmd (aktuelle + historische Bits)
+      final throttleText = sections['THROTTLE'] ?? '';
+      final throttleMatch = RegExp(r'0x([0-9a-fA-F]+)')
+          .firstMatch(throttleText);
+      final throttleFlags = throttleMatch != null
+          ? int.tryParse(throttleMatch.group(1)!, radix: 16)
+          : null;
+      final clockText = sections['CLOCK'] ?? '';
+      final clockMatch = RegExp(r'=([0-9]+(?:\.[0-9]+)?)')
+          .firstMatch(clockText);
+      final armClockGhz = clockMatch != null
+          ? _toGhz(double.tryParse(clockMatch.group(1)!))
+          : null;
+      final voltMatch = RegExp(r'([0-9]+\.[0-9]+)V')
+          .firstMatch(sections['VOLT'] ?? '');
+      final voltage = voltMatch != null
+          ? double.tryParse(voltMatch.group(1)!)
+          : null;
+      final newThrottleStatus = throttleFlags != null
+          ? ThrottleStatus(
+              available: true,
+              flags: throttleFlags,
+              voltageCore: voltage ?? throttleStatus.voltageCore,
+              armClockGhz: armClockGhz ?? freq,
+              maxClockGhz: maxFreq,
+            )
+          : throttleStatus;
 
       // Netzwerk: Byte-Zähler (ohne loopback) zwischen Polls differenzieren.
       int rxTotal = 0, txTotal = 0;
@@ -593,6 +639,7 @@ cat /proc/net/dev 2>/dev/null
         networkUpMbps: upMbps,
         powerW: previous?.powerW,
         cpuGhz: freq ?? previous?.cpuGhz,
+        maxCpuGhz: maxFreq ?? previous?.maxCpuGhz,
         uptime: uptimeSec != null
             ? Duration(seconds: uptimeSec.round())
             : previous?.uptime,
@@ -612,6 +659,7 @@ cat /proc/net/dev 2>/dev/null
       }
       unawaited(_appendHistorySample(t, now));
       _checkThresholds(t, now);
+      _updateThrottleStatus(newThrottleStatus, now);
       if (!_disposed) notifyListeners();
     } catch (_) {
       // Poll-Fehler sind transient (z. B. kurze Lastspitze); nächster Zyklus versucht es erneut.
@@ -720,6 +768,114 @@ cat /proc/net/dev 2>/dev/null
       }
     } catch (_) {}
     return result;
+  }
+
+  /// Normiert eine Frequenzangabe (Hz, kHz oder MHz) nach GHz.
+  /// Entscheidend gegen Anzeige-Fehler wie „1200.0 GHz“.
+  static double? _toGhz(double? raw) {
+    if (raw == null || raw <= 0) return null;
+    if (raw >= 1e7) return raw / 1e9; // Hz
+    if (raw >= 1e5) return raw / 1e6; // kHz (z. B. 1 200 000 = 1,2 GHz)
+    if (raw >= 1e3) return raw / 1e3; // MHz
+    return raw; // bereits GHz
+  }
+
+  void _updateThrottleStatus(ThrottleStatus next, DateTime now) {
+    final previousFlags = throttleStatus.available ? throttleStatus.flags : 0;
+    throttleStatus = next;
+    if (!next.available) return;
+    final newlyActive = (next.flags & 0xF) & ~(previousFlags & 0xF);
+    if (newlyActive == 0) return;
+    final reasons = next.currentReasons;
+    final alert = AlertItem(
+      id: '${now.millisecondsSinceEpoch}-throttle',
+      title: 'Leistung gedrosselt',
+      body: reasons.isEmpty
+          ? 'Der Pi meldet eine Drosselung (vcgencmd 0x${next.flags.toRadixString(16)}).'
+          : 'Grund: ${reasons.join(', ')}.',
+      detail:
+          '${now.day}.${now.month}.${now.year} · vcgencmd 0x${next.flags.toRadixString(16)}',
+      time: now,
+      icon: Icons.speed_outlined,
+      severity: AlertSeverity.warning,
+    );
+    alerts.insert(0, alert);
+    onAlertCreated?.call(alert);
+  }
+
+  /// Lädt relevante Ereignisse aus dem Systemjournal seit Systemstart –
+  /// also auch solche, die vor der aktuellen App-Sitzung passiert sind:
+  /// Drosselung, Unterspannung, Temperaturlimit und OOM-Killer.
+  Future<void> loadSystemEvents() async {
+    if (!isConnected) return;
+    try {
+      const pattern =
+          'throttl|under-voltage|undervoltage|voltage|thermal|temperature|frequency capped|Out of memory|oom-killer|Killed process';
+      final result = await _runCaptured(
+        "journalctl -b -o short-iso --no-hostname --no-pager -g '$pattern' 2>/dev/null | tail -n 300",
+        timeout: const Duration(seconds: 20),
+      );
+      final text = utf8.decode(result.stdout);
+      final events = <SystemEvent>[];
+      for (final line in text.split('\n')) {
+        final event = _parseJournalLine(line);
+        if (event != null) events.add(event);
+      }
+      systemEvents = events;
+      if (!_disposed) notifyListeners();
+    } catch (_) {}
+  }
+
+  SystemEvent? _parseJournalLine(String line) {
+    final trimmed = line.trim();
+    if (trimmed.isEmpty) return null;
+    final lower = trimmed.toLowerCase();
+    String? category;
+    String? reason;
+    if (lower.contains('out of memory') ||
+        lower.contains('oom-killer') ||
+        lower.contains('killed process')) {
+      category = 'Speicher (OOM)';
+      reason = 'Arbeitsspeicher erschöpft, Prozess wurde beendet';
+    } else if (lower.contains('under-voltage') ||
+        lower.contains('undervoltage') ||
+        lower.contains('voltage droop')) {
+      category = 'Drosselung';
+      reason = 'Unterspannung';
+    } else if (lower.contains('throttl') ||
+        lower.contains('frequency capped')) {
+      category = 'Drosselung';
+      reason = 'Frequenz gedrosselt / begrenzt';
+    } else if (lower.contains('thermal') ||
+        lower.contains('temperature') ||
+        lower.contains('over-temperature')) {
+      category = 'Drosselung';
+      reason = 'Temperaturlimit erreicht';
+    } else if (lower.contains('voltage')) {
+      category = 'Drosselung';
+      reason = 'Spannungsproblem';
+    } else {
+      return null;
+    }
+    final space = trimmed.indexOf(' ');
+    DateTime? time;
+    var message = trimmed;
+    if (space > 0) {
+      var stamp = trimmed.substring(0, space);
+      message = trimmed.substring(space + 1).trim();
+      // journalctl liefert z. B. +0100 statt +01:00 – normalisieren.
+      stamp = stamp.replaceFirstMapped(
+        RegExp(r'([+-]\d{2})(\d{2})$'),
+        (m) => '${m.group(1)}:${m.group(2)}',
+      );
+      time = DateTime.tryParse(stamp)?.toLocal();
+    }
+    return SystemEvent(
+      time: time,
+      category: category,
+      reason: reason,
+      message: message,
+    );
   }
 
   void _checkThresholds(Telemetry t, DateTime now) {

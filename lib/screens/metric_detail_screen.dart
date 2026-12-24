@@ -4,6 +4,7 @@ import '../models.dart';
 import '../pi_session.dart';
 import '../widgets/formatting.dart';
 import '../widgets/metric_chart.dart';
+import '../widgets/throttle_card.dart';
 import 'activity_log_screen.dart';
 
 class MetricDetailScreen extends StatelessWidget {
@@ -214,6 +215,10 @@ class MetricDetailScreen extends StatelessWidget {
                   if (metric == MetricType.memory) ...[
                     const SizedBox(height: 14),
                     _swapCard(context, t),
+                  ],
+                  if (metric == MetricType.cpuLoad) ...[
+                    const SizedBox(height: 14),
+                    ThrottleCard(session: session),
                   ],
                   const SizedBox(height: 14),
                   Card(

@@ -178,6 +178,7 @@ class Telemetry {
     this.networkUpMbps,
     this.powerW,
     this.cpuGhz,
+    this.maxCpuGhz,
     this.uptime,
     this.swapUsedMb,
     this.swapTotalMb,
@@ -195,6 +196,7 @@ class Telemetry {
   final double? networkUpMbps;
   final double? powerW;
   final double? cpuGhz;
+  final double? maxCpuGhz;
   final Duration? uptime;
   final double? swapUsedMb;
   final double? swapTotalMb;
@@ -429,10 +431,34 @@ class CronJob {
       return 'Täglich um ${f[1].padLeft(2, '0')}:${f[0].padLeft(2, '0')} Uhr';
     }
     if (f[4] != '*') {
-      final days = f[4]
-          .split(',')
-          .map((d) => dow[int.tryParse(d) ?? 0])
-          .join(', ');
+      // Wochentag kann 0–7 sein (7 = Sonntagnummer wird wie 0 behandelt),
+      // außerdem Bereiche wie 1-5 und Monatstage mit * kombiniert.
+      String dayName(int value) {
+        final index = value % 7;
+        return dow[index < 0 ? 0 : index];
+      }
+
+      final dayLabels = <String>[];
+      for (final part in f[4].split(',')) {
+        final token = part.trim();
+        if (token.isEmpty || token == '*') continue;
+        final range = token.split('-');
+        if (range.length == 2) {
+          final start = int.tryParse(range[0]);
+          final end = int.tryParse(range[1]);
+          if (start != null &&
+              end != null &&
+              end >= start &&
+              end - start <= 6) {
+            dayLabels.add('${dayName(start)}–${dayName(end)}');
+            continue;
+          }
+        }
+        final leading = RegExp(r'^\d+').firstMatch(token)?.group(0);
+        final value = leading != null ? int.tryParse(leading) : null;
+        if (value != null) dayLabels.add(dayName(value));
+      }
+      final days = dayLabels.isEmpty ? f[4] : dayLabels.join(', ');
       return 'Wöchentlich ($days) um ${f[1].padLeft(2, '0')}:${f[0].padLeft(2, '0')} Uhr';
     }
     return schedule;
@@ -457,6 +483,56 @@ class ProcessInfoItem {
   final double memPercent;
   final String elapsed;
   final String command;
+}
+
+/// Dekodiert das `vcgencmd get_throttled`-Bitfeld.
+/// Bits 0–3: aktuell aktiv, Bits 16–19: seit Systemstart bereits aufgetreten.
+List<String> throttleReasons(int flags, {bool historical = false}) {
+  final shift = historical ? 16 : 0;
+  bool bit(int b) => flags & (1 << (b + shift)) != 0;
+  return [
+    if (bit(0)) 'Unterversorgung (Under-Voltage)',
+    if (bit(1)) 'ARM-Frequenz begrenzt',
+    if (bit(2)) 'Leistung gedrosselt (Throttling)',
+    if (bit(3)) 'Soft-Temperaturlimit aktiv',
+  ];
+}
+
+class ThrottleStatus {
+  const ThrottleStatus({
+    this.available = false,
+    this.flags = 0,
+    this.voltageCore,
+    this.armClockGhz,
+    this.maxClockGhz,
+  });
+
+  /// Keine Werte vom Pi lieferbar (z. B. kein vcgencmd).
+  final bool available;
+  final int flags;
+  final double? voltageCore;
+  final double? armClockGhz;
+  final double? maxClockGhz;
+
+  bool get activeNow => flags & 0xF != 0;
+  bool get occurredSinceBoot => flags & 0xF0000 != 0;
+  List<String> get currentReasons => throttleReasons(flags);
+  List<String> get historicalReasons =>
+      throttleReasons(flags, historical: true);
+}
+
+class SystemEvent {
+  const SystemEvent({
+    required this.time,
+    required this.category,
+    required this.reason,
+    required this.message,
+  });
+
+  final DateTime? time;
+  final String category;
+  final String reason;
+  final String message;
 }
 
 enum PinKind { power33, power5, ground, gpio, reserved }
