@@ -1,0 +1,138 @@
+package de.openpi.open_pi
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
+import android.os.Build
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    private var multicastLock: WifiManager.MulticastLock? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        // --- mDNS: hält WLAN-Multicast für den Netzwerkscan offen ---
+        MethodChannel(messenger, "de.openpi/multicast")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "acquire" -> {
+                        try {
+                            val wifi =
+                                applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+                            if (multicastLock == null) {
+                                multicastLock =
+                                    wifi.createMulticastLock("openpi-mdns").apply {
+                                        setReferenceCounted(false)
+                                        acquire()
+                                    }
+                            }
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "release" -> {
+                        multicastLock?.let { if (it.isHeld) it.release() }
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        // --- Lokale Alarme als Android-Benachrichtigungen ---
+        MethodChannel(messenger, "de.openpi/notifications")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "requestPermission" -> {
+                        var granted = true
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            granted =
+                                checkSelfPermission(
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                requestPermissions(
+                                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                    4711
+                                )
+                            }
+                        }
+                        result.success(granted)
+                    }
+                    "show" -> {
+                        try {
+                            val id = call.argument<Int>("id") ?: 1
+                            val title = call.argument<String>("title") ?: "Open Pi"
+                            val body = call.argument<String>("body") ?: ""
+                            showNotification(id, title, body)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("show_failed", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun showNotification(id: Int, title: String, body: String) {
+        val channelId = "openpi_alerts"
+        val manager =
+            getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel =
+                NotificationChannel(
+                    channelId,
+                    "Grenzwert-Alarme",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description =
+                        "Benachrichtigungen bei hoher CPU-Last, Speichernutzung oder Temperatur"
+                }
+            manager.createNotificationChannel(channel)
+        }
+        val launchIntent =
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        val pendingIntent =
+            PendingIntent.getActivity(
+                this,
+                id,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        @Suppress("DEPRECATION")
+        val builder =
+            if (Build.VERSION.SDK_INT >= 26) {
+                Notification.Builder(this, channelId)
+            } else {
+                Notification.Builder(this)
+            }
+        val notification =
+            builder
+                .setSmallIcon(applicationInfo.icon)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setPriority(Notification.PRIORITY_HIGH)
+                .build()
+        manager.notify(id, notification)
+    }
+
+    override fun onDestroy() {
+        multicastLock?.let { if (it.isHeld) it.release() }
+        super.onDestroy()
+    }
+}
