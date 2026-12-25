@@ -13,6 +13,7 @@ class DiscoveredHost {
     required this.port,
     required this.source,
     this.banner,
+    this.hostname,
   });
 
   final String host;
@@ -20,7 +21,30 @@ class DiscoveredHost {
   final String source;
   final String? banner;
 
+  /// Über mDNS ermittelter Hostname (z. B. „raspberrypi.local“), falls
+  /// der Responder ihn mitgeliefert hat.
+  final String? hostname;
+
   String get key => '$host:$port';
+
+  /// Anzeigeform „IP:Port“, z. B. „192.168.178.95:22“.
+  String get endpoint => '$host:$port';
+
+  /// Lesbare SSH-Server-Software aus dem Banner, z. B.
+  /// „SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u7“ →
+  /// „OpenSSH 9.2p1 Debian-2+deb12u7“.
+  String? get softwareLabel {
+    final b = banner;
+    if (b == null || !b.startsWith('SSH-')) return null;
+    final firstDash = b.indexOf('-');
+    if (firstDash < 0) return null;
+    final secondDash = b.indexOf('-', firstDash + 1);
+    final raw = secondDash < 0
+        ? b.substring(firstDash + 1)
+        : b.substring(secondDash + 1);
+    final label = raw.replaceAll('_', ' ').trim();
+    return label.isEmpty ? null : label;
+  }
 
   @override
   bool operator ==(Object other) => other is DiscoveredHost && other.key == key;
@@ -184,6 +208,7 @@ Future<_ProbeResult> _probeHostDetailed(
   int port,
   String source, {
   required int connectTimeoutMs,
+  String? hostname,
 }) async {
   Socket? socket;
   try {
@@ -215,13 +240,24 @@ Future<_ProbeResult> _probeHostDetailed(
     if (banner.startsWith('SSH-')) {
       return _ProbeResult(
         _Outcome.found,
-        DiscoveredHost(host: host, port: port, source: source, banner: banner),
+        DiscoveredHost(
+          host: host,
+          port: port,
+          source: source,
+          banner: banner,
+          hostname: hostname,
+        ),
       );
     }
     if (banner.isEmpty) {
       return _ProbeResult(
         _Outcome.found,
-        DiscoveredHost(host: host, port: port, source: '$source · Port offen'),
+        DiscoveredHost(
+          host: host,
+          port: port,
+          source: '$source · Port offen',
+          hostname: hostname,
+        ),
       );
     }
     return const _ProbeResult(_Outcome.closed, null);
@@ -250,6 +286,9 @@ class _ScanState {
   final Set<String> seen = {};
   final Map<String, _Outcome> outcomes = {};
 
+  /// Über mDNS gelernte Zuordnung IP → Hostname (z. B. „raspberrypi.local“).
+  final Map<String, String> hostNamesByIp = {};
+
   void add(DiscoveredHost host) {
     if (seen.add(host.key)) {
       send({
@@ -258,6 +297,7 @@ class _ScanState {
         'port': host.port,
         'source': host.source,
         'banner': host.banner,
+        'hostname': host.hostname,
       });
     }
   }
@@ -309,6 +349,7 @@ Future<void> _probeList(
               port,
               source,
               connectTimeoutMs: connectTimeoutMs,
+              hostname: state.hostNamesByIp[h],
             ).timeout(
               hardLimit,
               onTimeout: () => const _ProbeResult(_Outcome.retry, null),
@@ -379,6 +420,7 @@ Future<void> _hostnamePhase(
         for (final a in addresses) {
           if (a.type == InternetAddressType.IPv4 && !a.isLoopback) {
             ips.add(a.address);
+            state.hostNamesByIp.putIfAbsent(a.address, () => name);
           }
         }
       } catch (_) {}
@@ -424,6 +466,7 @@ Future<void> _mdnsMulticastPhase(
             final parsed = parseMdnsResponses(datagram.data);
             ips.addAll(parsed.ips);
             names.addAll(parsed.names);
+            state.hostNamesByIp.addAll(parsed.hostNames);
             final addr = datagram.address;
             if (addr.type == InternetAddressType.IPv4 && !addr.isLoopback) {
               ips.add(addr.address);
@@ -523,6 +566,7 @@ Future<void> _mdnsMulticastPhase(
           for (final a in addresses) {
             if (a.type == InternetAddressType.IPv4 && !a.isLoopback) {
               ips.add(a.address);
+              state.hostNamesByIp.putIfAbsent(a.address, () => name);
             }
           }
         } catch (_) {}
@@ -573,9 +617,27 @@ Future<void> _unicastSweepPhase(
       final datagram = socket?.receive();
       if (datagram == null) return;
       final addr = datagram.address;
-      if (addr.type == InternetAddressType.IPv4 && !addr.isLoopback) {
-        responders.add(addr.address);
-      }
+      if (addr.type != InternetAddressType.IPv4 || addr.isLoopback) return;
+      responders.add(addr.address);
+      // Der Responder liefert in der Antwort oft seinen Hostnamen mit
+      // (A-Record raspberrypi.local → IP) – direkt mit übernehmen.
+      try {
+        final parsed = parseMdnsResponses(datagram.data);
+        state.hostNamesByIp.addAll(parsed.hostNames);
+        if (!state.hostNamesByIp.containsKey(addr.address)) {
+          final names = parsed.names
+              .where(
+                (n) =>
+                    n.endsWith('.local') &&
+                    !n.startsWith('_') &&
+                    !n.contains('._'),
+              )
+              .toList();
+          if (names.isNotEmpty) {
+            state.hostNamesByIp[addr.address] = names.first;
+          }
+        }
+      } catch (_) {}
     }, onError: (_) {});
     final packets = [
       buildMdnsQuery('_ssh._tcp.local', 12),
@@ -835,6 +897,7 @@ Future<List<DiscoveredHost>> scanNetwork({
             port: (message['port'] as num).toInt(),
             source: message['source'] as String,
             banner: message['banner'] as String?,
+            hostname: message['hostname'] as String?,
           ),
         );
       case 'progress':
@@ -1000,12 +1063,14 @@ Uint8List buildMdnsQuery(String name, int type) {
   return (name: labels.join('.'), next: next < 0 ? pos : next);
 }
 
-/// Parst A-Einträge (IPv4) sowie PTR/CNAME/SRV-Zielnamen aus einer
-/// mDNS-Antwort.
-({Set<String> ips, Set<String> names}) parseMdnsResponses(Uint8List data) {
+/// Parst A-Einträge (IPv4) samt zugehörigem Hostnamen sowie
+/// PTR/CNAME/SRV-Zielnamen aus einer mDNS-Antwort.
+({Set<String> ips, Set<String> names, Map<String, String> hostNames})
+parseMdnsResponses(Uint8List data) {
   final ips = <String>{};
   final names = <String>{};
-  if (data.length < 12) return (ips: ips, names: names);
+  final hostNames = <String, String>{};
+  if (data.length < 12) return (ips: ips, names: names, hostNames: hostNames);
   final view = ByteData.sublistView(data);
   final qd = view.getUint16(4);
   final an = view.getUint16(6) + view.getUint16(8) + view.getUint16(10);
@@ -1015,17 +1080,26 @@ Uint8List buildMdnsQuery(String name, int type) {
     pos += 4;
   }
   for (var i = 0; i < an && pos + 10 <= data.length; i++) {
-    pos = _readDnsName(data, pos).next;
+    final owner = _readDnsName(data, pos);
+    pos = owner.next;
     if (pos + 10 > data.length) break;
     final type = view.getUint16(pos);
     final rdlen = view.getUint16(pos + 8);
     final rdataStart = pos + 10;
     if (rdataStart + rdlen > data.length) break;
     if (type == 1 && rdlen == 4) {
-      ips.add(
-        '${data[rdataStart]}.${data[rdataStart + 1]}.'
-        '${data[rdataStart + 2]}.${data[rdataStart + 3]}',
-      );
+      final ip =
+          '${data[rdataStart]}.${data[rdataStart + 1]}.'
+          '${data[rdataStart + 2]}.${data[rdataStart + 3]}';
+      ips.add(ip);
+      // A-Record-Eigentümer ist der Hostname (z. B. raspberrypi.local).
+      // Dienstnamen (_ssh._tcp.local) sind keine Hostnamen.
+      final ownerName = owner.name;
+      if (ownerName.endsWith('.local') &&
+          !ownerName.startsWith('_') &&
+          !ownerName.contains('._')) {
+        hostNames[ip] = ownerName;
+      }
     } else if (type == 5 || type == 12) {
       final target = _readDnsName(data, rdataStart).name;
       if (target.isNotEmpty) names.add(target);
@@ -1035,7 +1109,7 @@ Uint8List buildMdnsQuery(String name, int type) {
     }
     pos = rdataStart + rdlen;
   }
-  return (ips: ips, names: names);
+  return (ips: ips, names: names, hostNames: hostNames);
 }
 
 int _compareHosts(String a, String b) {

@@ -333,11 +333,104 @@ class _ConnectScreenState extends State<ConnectScreen> {
     _passwordFocus.requestFocus();
   }
 
+  /// Trefferzeile: „IP:Port“ als Titel, darunter die aus dem Scan
+  /// bekannten Geräteinformationen (gespeichertes Pi-Modell, Hostname,
+  /// SSH-Software) und die Fundquelle.
+  ///
+  /// Ohne SSH-Anmeldung sind nur Banner, Hostname und offener Port
+  /// erkennbar – das Pi-Modell (z. B. „Raspberry Pi 4 Model B“) liefert
+  /// der Pi erst nach dem Login über /proc/device-tree/model; es wird
+  /// dann im Profil gespeichert und hier angezeigt.
+  Widget _foundTile(
+    BuildContext context,
+    DiscoveredHost host,
+    ColorScheme scheme,
+  ) {
+    final matches = session.profiles
+        .where((p) => p.host == host.host && p.port == host.port)
+        .toList();
+    final profile = matches.isEmpty ? null : matches.first;
+    String? nonEmpty(String? value) {
+      final trimmed = value?.trim();
+      return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    }
+
+    final model = nonEmpty(profile?.model);
+    final hostname = nonEmpty(host.hostname) ?? nonEmpty(profile?.name);
+    final software = nonEmpty(host.softwareLabel);
+
+    final headline = model ?? hostname ?? software ?? 'SSH-Server';
+    final secondary = [
+      if (model != null && hostname != null) hostname,
+      if (software != null && software != headline) software,
+      host.source,
+    ].join(' · ');
+
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Container(
+        width: 42,
+        height: 42,
+        decoration: BoxDecoration(
+          color: scheme.primaryContainer,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Icon(Icons.router_outlined, color: scheme.onPrimaryContainer),
+      ),
+      title: Text(
+        host.endpoint,
+        style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 2),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              headline,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: scheme.onSurfaceVariant),
+            ),
+            if (secondary.isNotEmpty)
+              Text(
+                secondary,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+                  fontSize: 12,
+                ),
+              ),
+          ],
+        ),
+      ),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => _applyDiscovered(host),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
+        centerTitle: false,
+        titleSpacing: 0,
+        leadingWidth: 56,
+        // App-Icon klein inline neben dem Schriftzug „Open Pi“.
+        leading: Center(
+          child: Padding(
+            padding: const EdgeInsets.only(left: 14),
+            child: Image.asset(
+              'assets/logo.png',
+              width: 28,
+              height: 28,
+              filterQuality: FilterQuality.medium,
+              semanticLabel: 'Open Pi Logo',
+            ),
+          ),
+        ),
         title: const Text('Open Pi'),
         actions: [
           if (widget.onOpenSettings != null)
@@ -359,21 +452,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
                 children: [
-                  const SizedBox(height: 8),
-                  Container(
-                    width: 72,
-                    height: 72,
-                    decoration: BoxDecoration(
-                      color: scheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: Icon(
-                      Icons.developer_board_outlined,
-                      size: 38,
-                      color: scheme.onPrimaryContainer,
-                    ),
-                  ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 4),
                   Text(
                     'Mit deinem Raspberry Pi verbinden',
                     style: Theme.of(context).textTheme.headlineSmall
@@ -441,38 +520,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                             const SizedBox(height: 12),
                             const Divider(height: 1),
                             for (final host in _found)
-                              ListTile(
-                                contentPadding: EdgeInsets.zero,
-                                leading: Container(
-                                  width: 42,
-                                  height: 42,
-                                  decoration: BoxDecoration(
-                                    color: scheme.primaryContainer,
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Icon(
-                                    Icons.router_outlined,
-                                    color: scheme.onPrimaryContainer,
-                                  ),
-                                ),
-                                title: Text(
-                                  host.host,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                subtitle: Text(
-                                  [
-                                    'Port ${host.port}',
-                                    host.source,
-                                    if (host.banner != null) host.banner!,
-                                  ].join(' · '),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                trailing: const Icon(Icons.chevron_right),
-                                onTap: () => _applyDiscovered(host),
-                              ),
+                              _foundTile(context, host, scheme),
                           ],
                         ],
                       ),
