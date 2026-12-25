@@ -792,7 +792,6 @@ cat /proc/net/dev 2>/dev/null
             : previous?.diskTotalGb,
         networkDownMbps: downMbps,
         networkUpMbps: upMbps,
-        powerW: previous?.powerW,
         cpuGhz: freq ?? previous?.cpuGhz,
         maxCpuGhz: maxFreq ?? previous?.maxCpuGhz,
         uptime: uptimeSec != null
@@ -874,7 +873,6 @@ cat /proc/net/dev 2>/dev/null
         if (t.memoryPercent != null) 'mem': t.memoryPercent,
         if (t.diskPercent != null) 'disk': t.diskPercent,
         if (t.networkDownMbps != null) 'net': t.networkDownMbps,
-        if (t.powerW != null) 'pow': t.powerW,
       };
       await file.writeAsString(
         '${jsonEncode(record)}\n',
@@ -918,7 +916,6 @@ cat /proc/net/dev 2>/dev/null
           add(MetricType.memory, 'mem');
           add(MetricType.disk, 'disk');
           add(MetricType.network, 'net');
-          add(MetricType.power, 'pow');
         } catch (_) {}
       }
     } catch (_) {}

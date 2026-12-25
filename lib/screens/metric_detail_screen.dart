@@ -33,9 +33,6 @@ class MetricDetailScreen extends StatelessWidget {
     MetricType.network =>
       'Aktueller Download über das Netzwerk des Pi, berechnet aus den '
           'Kernel-Zählern zwischen zwei Messungen.',
-    MetricType.power =>
-      'Leistungsaufnahme. Nicht jedes Pi-Modell liefert diesen Wert – '
-          'sonst steht hier „Nicht verfügbar“.',
   };
 
   String _formatValue(double v) => switch (metric) {
@@ -44,7 +41,6 @@ class MetricDetailScreen extends StatelessWidget {
     MetricType.memory ||
     MetricType.disk => '${v.round()} %',
     MetricType.network => '${v.toStringAsFixed(2)} Mbit/s',
-    MetricType.power => '${v.toStringAsFixed(1)} W',
   };
 
   @override

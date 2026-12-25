@@ -68,7 +68,7 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
 
   Future<void> _exportCsv() async {
     final buffer = StringBuffer(
-      'timestamp,cpu_load,temp_c,memory_percent,disk_percent,network_mbps,power_w\n',
+      'timestamp,cpu_load,temp_c,memory_percent,disk_percent,network_mbps\n',
     );
     final times = <DateTime>{};
     for (final metric in MetricType.values) {
@@ -94,7 +94,6 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
         valueAt(MetricType.memory, t)?.toStringAsFixed(1) ?? '',
         valueAt(MetricType.disk, t)?.toStringAsFixed(1) ?? '',
         valueAt(MetricType.network, t)?.toStringAsFixed(1) ?? '',
-        valueAt(MetricType.power, t)?.toStringAsFixed(1) ?? '',
       ];
       buffer.writeln(row.join(','));
     }

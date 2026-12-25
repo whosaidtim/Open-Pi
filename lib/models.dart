@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
-enum MetricType { cpuLoad, temperature, memory, disk, network, power }
+enum MetricType { cpuLoad, temperature, memory, disk, network }
 
 extension MetricTypeX on MetricType {
   String get title => switch (this) {
@@ -11,7 +11,6 @@ extension MetricTypeX on MetricType {
     MetricType.memory => 'Speicher',
     MetricType.disk => 'Datenträger',
     MetricType.network => 'Netzwerk',
-    MetricType.power => 'Leistung',
   };
 
   IconData get icon => switch (this) {
@@ -20,7 +19,6 @@ extension MetricTypeX on MetricType {
     MetricType.memory => Icons.memory_outlined,
     MetricType.disk => Icons.storage_outlined,
     MetricType.network => Icons.wifi_outlined,
-    MetricType.power => Icons.bolt_outlined,
   };
 
   Color get accent => switch (this) {
@@ -29,14 +27,12 @@ extension MetricTypeX on MetricType {
     MetricType.memory => const Color(0xFF00897B),
     MetricType.disk => const Color(0xFF7E57C2),
     MetricType.network => const Color(0xFF039BE5),
-    MetricType.power => const Color(0xFFC17900),
   };
 
   String get unit => switch (this) {
     MetricType.cpuLoad || MetricType.memory || MetricType.disk => '%',
     MetricType.temperature => '°C',
     MetricType.network => 'Mbit/s',
-    MetricType.power => 'W',
   };
 
   double get warningThreshold => switch (this) {
@@ -45,7 +41,6 @@ extension MetricTypeX on MetricType {
     MetricType.memory => 75,
     MetricType.disk => 85,
     MetricType.network => 150,
-    MetricType.power => 8,
   };
 
   double get criticalThreshold => switch (this) {
@@ -54,7 +49,6 @@ extension MetricTypeX on MetricType {
     MetricType.memory => 90,
     MetricType.disk => 95,
     MetricType.network => 300,
-    MetricType.power => 10,
   };
 
   bool get isPercent =>
@@ -162,8 +156,7 @@ class PiProfile {
 }
 
 /// Echte Messwerte vom Pi. Felder sind nullable, wenn der Pi einen Wert
-/// nicht liefert (z. B. Leistungsaufnahme wird nicht von jedem Modell
-/// gemeldet).
+/// gerade nicht liefert.
 class Telemetry {
   const Telemetry({
     this.cpuLoad,
@@ -176,7 +169,6 @@ class Telemetry {
     this.diskTotalGb,
     this.networkDownMbps,
     this.networkUpMbps,
-    this.powerW,
     this.cpuGhz,
     this.maxCpuGhz,
     this.uptime,
@@ -194,7 +186,6 @@ class Telemetry {
   final double? diskTotalGb;
   final double? networkDownMbps;
   final double? networkUpMbps;
-  final double? powerW;
   final double? cpuGhz;
   final double? maxCpuGhz;
   final Duration? uptime;
@@ -207,7 +198,6 @@ class Telemetry {
     MetricType.memory => memoryPercent,
     MetricType.disk => diskPercent,
     MetricType.network => networkDownMbps,
-    MetricType.power => powerW,
   };
 
   double fractionFor(MetricType type) {
@@ -216,7 +206,6 @@ class Telemetry {
     final max = switch (type) {
       MetricType.temperature => 100.0,
       MetricType.network => 150.0,
-      MetricType.power => 10.0,
       _ => 100.0,
     };
     return (v / max).clamp(0, 1).toDouble();
@@ -254,7 +243,6 @@ class Telemetry {
       networkUpMbps == null
           ? 'Kein Wert'
           : '↑ ${networkUpMbps!.toStringAsFixed(1)} Mbit/s',
-    MetricType.power => powerW == null ? 'Nicht verfügbar' : 'Stabil',
   };
 
   String statusFor(MetricType type) {
