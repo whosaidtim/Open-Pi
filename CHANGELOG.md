@@ -2,6 +2,26 @@
 
 Alle nennenswerten Änderungen an Open Pi werden in dieser Datei auf Deutsch dokumentiert.
 
+## [1.1] – 26.12.2026
+
+### Hinzugefügt
+
+- Zugangsdaten lassen sich im Login-Screen per Checkbox optional speichern – verschlüsselt im Gerätespeicher (Android-Keystore bzw. Windows-DPAPI) und erst nach erfolgreicher Verbindung.
+- Verlauf vor der aktuellen Verbindung: lokal gespeicherte frühere Sitzungen und, falls vorhanden, die `sar`-Daten der letzten sieben Tage vom Pi werden in Detailgraphen, Tagesvergleich und Aktivitätsprotokoll einbezogen.
+- Treffer der Netzwerksuche zeigen `IP:Port` und darunter Hostname, gespeichertes Pi-Modell oder SSH-Software; mDNS-Antworten liefern dafür die Zuordnung IP → Hostname.
+- Info-Icons mit Dialogen für Suchweise, SSH-Hinweise und Speicherung der Zugangsdaten.
+
+### Geändert
+
+- Netzwerksuche deutlich beschleunigt: TCP-Scan in zwei Richtungen gleichzeitig (von unten hoch und von oben runter), je 20 Verbindungen, mit gemeinsamem Fortschritt – im Test mehr als doppelt so schnell.
+- Login-Screen aufgeräumt: großes Logo entfernt, App-Icon klein inline neben „Open Pi“, kürzere Texte, Trefferzeilen zweizeilig.
+- README mit Logo, Screenshots und überarbeiteter Featureübersicht.
+
+### Behoben
+
+- Netzwerksuche auf Android: ANR durch Arbeit auf dem UI-Thread beseitigt (Scan läuft im Hintergrund-Isolat), Isolat-Absturz durch fehlerhaften Broadcast-Versand behoben (kein Broadcast mehr, Fehlerbehandlung für Sockets und Isolat), korrekte WLAN-/Ethernet-Adresse über den Verbindungsmanager.
+- Kein automatischer Fokus mehr auf Textfelder (auch nicht beim Übernehmen von Treffern/Geräten oder in Datei-Dialogen).
+
 ## [1.0] – 24.12.2026
 
 Erste offizielle Version von Open Pi für Android und Windows.
