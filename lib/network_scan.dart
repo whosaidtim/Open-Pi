@@ -218,12 +218,12 @@ Future<DiscoveredHost?> _probeHost(String host, int port, String source) async {
     socket = await Socket.connect(
       host,
       port,
-      timeout: const Duration(milliseconds: 1100),
+      timeout: const Duration(milliseconds: 900),
     );
     var banner = '';
     try {
       final data = await socket.first.timeout(
-        const Duration(milliseconds: 1800),
+        const Duration(milliseconds: 1200),
       );
       banner = String.fromCharCodes(data).trim();
     } catch (_) {
@@ -272,7 +272,7 @@ Future<List<DiscoveredHost>> _probeHosts(
   // Klein halten: Viele gleichzeitige Connects werden von Routern/Stacks
   // und SSH-Servern (MaxStartups) verworfen – der Scan würde sonst
   // selbst vorhandene Pis übersehen.
-  const batchSize = 12;
+  const batchSize = 16;
   var scanned = 0;
   for (var start = 0; start < hostList.length; start += batchSize) {
     if (isCancelled()) break;
@@ -520,7 +520,7 @@ Future<void> _scanPhases({
 }) async {
   onProgress?.call(
     interfaces.isEmpty
-        ? 'Suche läuft…'
+        ? 'Keine lokale Schnittstelle ermittelt – prüfe mDNS und Hostnamen …'
         : 'Durchsuche ${interfaces.map((i) => '${i.subnetBase}.0/24').join(', ')} und mDNS …',
     0,
     0,
@@ -611,7 +611,13 @@ Future<void> _scanPhases({
     } catch (_) {}
   }
 
-  await Future.wait([mdnsPhase(), namesPhase(), subnetPhase()]);
+  // Jede Phase hat eine harte Obergrenze, damit der Scan niemals
+  // endlos läuft (die Arbeit im Isolat wird danach ohnehin beendet).
+  await Future.wait([
+    mdnsPhase().timeout(const Duration(seconds: 30)),
+    namesPhase().timeout(const Duration(seconds: 25)),
+    subnetPhase().timeout(const Duration(seconds: 75)),
+  ]);
 }
 
 /// Einstiegspunkt für das Hintergrund-Isolat des Scans. Alle schweren
@@ -750,7 +756,13 @@ Future<List<DiscoveredHost>> scanNetwork({
           if (!done.isCompleted) done.complete();
         }
       });
-      await done.future;
+      // Globaler Watchdog: Der Scan darf niemals endlos laufen. Nach
+      // Ablauf zählt, was bis dahin gefunden wurde.
+      try {
+        await done.future.timeout(const Duration(seconds: 80));
+      } catch (_) {
+        onProgress?.call('Suchzeit abgelaufen – Übersicht wird gezeigt.', 0, 0);
+      }
     }
   } finally {
     cancelTimer?.cancel();

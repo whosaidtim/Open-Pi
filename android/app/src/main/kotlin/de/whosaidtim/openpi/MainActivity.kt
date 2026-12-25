@@ -7,7 +7,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
+import java.net.Inet4Address
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -59,24 +62,33 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "localIpv4" -> {
+                        // Bevorzugt WLAN/Ethernet (das Netz, in dem der Pi
+                        // hängt) statt der allgemeinen Default-Route, die
+                        // z. B. über Mobilfunk laufen kann. Kein
+                        // Interface-Enum nötig und keine Location-Rechte.
                         try {
-                            val wifi =
-                                applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
-                            @Suppress("DEPRECATION")
-                            val ip = wifi.connectionInfo?.ipAddress ?: 0
-                            if (ip == 0) {
-                                result.success(null)
-                            } else {
-                                result.success(
-                                    String.format(
-                                        "%d.%d.%d.%d",
-                                        ip and 0xFF,
-                                        ip shr 8 and 0xFF,
-                                        ip shr 16 and 0xFF,
-                                        ip shr 24 and 0xFF
-                                    )
-                                )
+                            val cm =
+                                getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+                            val preferred = cm.allNetworks.filter { network ->
+                                val caps = cm.getNetworkCapabilities(network)
+                                caps != null &&
+                                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) &&
+                                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                             }
+                            val candidates =
+                                preferred.ifEmpty { listOfNotNull(cm.activeNetwork) }
+                            val ip = candidates.firstNotNullOfOrNull { network ->
+                                cm.getLinkProperties(network)
+                                    ?.linkAddresses
+                                    ?.firstOrNull {
+                                        it.address is Inet4Address &&
+                                            !it.address.isLoopbackAddress
+                                    }
+                                    ?.address
+                                    ?.hostAddress
+                            }
+                            result.success(ip)
                         } catch (e: Exception) {
                             result.success(null)
                         }
