@@ -78,6 +78,36 @@ class PiSession extends ChangeNotifier {
   List<AlertItem> alerts = [];
   ThrottleStatus throttleStatus = const ThrottleStatus();
   List<SystemEvent> systemEvents = [];
+
+  /// Messwerte von VOR dieser Verbindung: lokal gespeicherte frühere
+  /// Sitzungen plus sysstat-Daten (`sar`) der letzten 7 Tage vom Pi.
+  Map<MetricType, List<MetricSample>> historicalSamples = {
+    for (final m in MetricType.values) m: <MetricSample>[],
+  };
+  Map<String, Map<MetricType, List<MetricSample>>>? _sarByDayCache;
+
+  bool get hasHistoricalData =>
+      historicalSamples.values.any((list) => list.isNotEmpty);
+
+  /// Frühere + aktuelle Messwerte einer Metrik, chronologisch zusammengeführt.
+  List<MetricSample> allSamplesFor(MetricType metric) {
+    final merged = [
+      ...?(historicalSamples[metric]),
+      ...(_history[metric] ?? const <MetricSample>[]),
+    ]..sort((a, b) => a.time.compareTo(b.time));
+    final result = <MetricSample>[];
+    for (final sample in merged) {
+      if (result.isNotEmpty &&
+          result.last.time.millisecondsSinceEpoch ==
+              sample.time.millisecondsSinceEpoch) {
+        result[result.length - 1] = sample;
+      } else {
+        result.add(sample);
+      }
+    }
+    return result;
+  }
+
   List<ServiceItem> services = [];
   List<DockerContainer> containers = [];
   bool? dockerAvailable;
@@ -298,6 +328,7 @@ class PiSession extends ChangeNotifier {
 
       await pollNow();
       unawaited(loadSystemEvents());
+      unawaited(loadHistoricalMetrics());
       unawaited(refreshServices());
       unawaited(refreshContainers());
       unawaited(refreshGpio());
@@ -374,6 +405,10 @@ class PiSession extends ChangeNotifier {
       list.clear();
     }
     alerts = [];
+    for (final list in historicalSamples.values) {
+      list.clear();
+    }
+    _sarByDayCache = null;
     throttleStatus = const ThrottleStatus();
     systemEvents = [];
     services = [];
@@ -765,6 +800,241 @@ cat /proc/net/dev 2>/dev/null
           add(MetricType.network, 'net');
           add(MetricType.power, 'pow');
         } catch (_) {}
+      }
+    } catch (_) {}
+    return result;
+  }
+
+  /// Führt lokal gespeicherte Messwerte mit `sar`-Werten vom Pi zusammen.
+  /// Lokale Werte (höhere Auflösung) haben Vorrang, wenn ein sar-Wert
+  /// innerhalb von zwei Minuten um einen lokalen Messwert liegt.
+  List<MetricSample> _mergePreferLocal(
+    List<MetricSample> local,
+    List<MetricSample> sar,
+  ) {
+    final sortedLocal = [...local]..sort((a, b) => a.time.compareTo(b.time));
+    final result = [...sortedLocal];
+    for (final sample in sar) {
+      if (!_hasSampleNear(sortedLocal, sample.time)) {
+        result.add(sample);
+      }
+    }
+    result.sort((a, b) => a.time.compareTo(b.time));
+    return result;
+  }
+
+  bool _hasSampleNear(List<MetricSample> sorted, DateTime time) {
+    var lo = 0;
+    var hi = sorted.length - 1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      final diff =
+          sorted[mid].time.millisecondsSinceEpoch - time.millisecondsSinceEpoch;
+      if (diff.abs() < 120000) return true;
+      if (diff < 0) {
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return false;
+  }
+
+  /// Lädt die Historie von VOR der Verbindung: lokal gespeicherte Werte
+  /// früherer Sitzungen (letzte 8 Tage) plus sysstat-Daten der letzten
+  /// 7 Tage direkt vom Pi (`sar`), falls dort vorhanden.
+  Future<void> loadHistoricalMetrics() async {
+    if (!isConnected) return;
+    try {
+      final localByDay = await loadStoredHistory();
+      final sarByDay = await _loadSarHistory();
+      final cutoff = DateTime.now().subtract(const Duration(days: 8));
+      for (final metric in MetricType.values) {
+        final local = <MetricSample>[];
+        for (final byMetric in localByDay.values) {
+          local.addAll(
+            (byMetric[metric] ?? const <MetricSample>[]).where(
+              (s) => s.time.isAfter(cutoff),
+            ),
+          );
+        }
+        final sar = <MetricSample>[];
+        for (final byMetric in sarByDay.values) {
+          sar.addAll(byMetric[metric] ?? const <MetricSample>[]);
+        }
+        historicalSamples[metric] = _mergePreferLocal(local, sar);
+      }
+      if (!_disposed) notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Komplette Historie nach Tagen für den Tagesvergleich:
+  /// lokale Datei plus `sar`-Daten vom Pi, zusammengeführt.
+  Future<Map<String, Map<MetricType, List<MetricSample>>>>
+  loadAllHistoryByDay() async {
+    final result = await loadStoredHistory();
+    final sarByDay = _sarByDayCache ?? await _loadSarHistory();
+    _sarByDayCache = sarByDay;
+    for (final entry in sarByDay.entries) {
+      final dayMap = result.putIfAbsent(
+        entry.key,
+        () => {for (final m in MetricType.values) m: <MetricSample>[]},
+      );
+      for (final metric in MetricType.values) {
+        final local = dayMap[metric] ?? const <MetricSample>[];
+        final sar = entry.value[metric] ?? const <MetricSample>[];
+        dayMap[metric] = _mergePreferLocal(local, sar);
+      }
+    }
+    return result;
+  }
+
+  static const _sarScript = r'''
+for offset in 0 1 2 3 4 5 6; do
+  day=$(date -d "-$offset days" +%Y-%m-%d 2>/dev/null) || continue
+  dd=$(date -d "-$offset days" +%d)
+  f=/var/log/sysstat/sa$dd
+  [ -f "$f" ] || continue
+  echo "__DAY__ $day"
+  echo "__CPU__"; sar -u -f "$f" 2>/dev/null
+  echo "__MEM__"; sar -r -f "$f" 2>/dev/null
+  echo "__NET__"; sar -n DEV -f "$f" 2>/dev/null
+  echo "__DISK__"; sar -F -f "$f" 2>/dev/null
+done
+''';
+
+  ({DateTime? time, int next}) _sarTimestamp(String day, List<String> tokens) {
+    if (tokens.isEmpty) return (time: null, next: 0);
+    final parts = day.split('-');
+    final timeParts = tokens[0].split(':');
+    if (parts.length != 3 || timeParts.length < 2) {
+      return (time: null, next: 1);
+    }
+    var hour = int.tryParse(timeParts[0]) ?? 0;
+    final minute = int.tryParse(timeParts[1]) ?? 0;
+    final second = timeParts.length > 2 ? (int.tryParse(timeParts[2]) ?? 0) : 0;
+    var next = 1;
+    if (tokens.length > 1 && (tokens[1] == 'AM' || tokens[1] == 'PM')) {
+      if (tokens[1] == 'PM' && hour < 12) hour += 12;
+      if (tokens[1] == 'AM' && hour == 12) hour = 0;
+      next = 2;
+    }
+    return (
+      time: DateTime(
+        int.tryParse(parts[0]) ?? 2026,
+        int.tryParse(parts[1]) ?? 1,
+        int.tryParse(parts[2]) ?? 1,
+        hour,
+        minute,
+        second,
+      ),
+      next: next,
+    );
+  }
+
+  Future<Map<String, Map<MetricType, List<MetricSample>>>>
+  _loadSarHistory() async {
+    final result = <String, Map<MetricType, List<MetricSample>>>{};
+    if (!isConnected) return result;
+    try {
+      final runResult = await _runCaptured(
+        _sarScript,
+        timeout: const Duration(seconds: 60),
+      );
+      final text = utf8.decode(runResult.stdout);
+      if (text.trim().isEmpty) return result;
+      String? day;
+      String section = '';
+      final netTotals = <DateTime, double>{};
+
+      void ensureDay(String d) {
+        result.putIfAbsent(
+          d,
+          () => {for (final m in MetricType.values) m: <MetricSample>[]},
+        );
+      }
+
+      void addSample(String d, MetricType metric, DateTime time, double value) {
+        ensureDay(d);
+        result[d]![metric]!.add(MetricSample(time, value));
+      }
+
+      for (final rawLine in text.split('\n')) {
+        final line = rawLine.trim();
+        if (line.isEmpty) continue;
+        if (line.startsWith('__DAY__')) {
+          day = line.substring(7).trim();
+          section = '';
+          continue;
+        }
+        if (line.startsWith('__') && line.endsWith('__')) {
+          section = line.substring(2, line.length - 2);
+          continue;
+        }
+        if (day == null) continue;
+        final tokens = line.split(RegExp(r'\s+'));
+        final stamp = _sarTimestamp(day, tokens);
+        final time = stamp.time;
+        if (time == null) continue;
+        final rest = tokens.skip(stamp.next).toList();
+        if (rest.isEmpty) continue;
+        switch (section) {
+          case 'CPU':
+            if (rest.first != 'all') break;
+            final nums = rest
+                .skip(1)
+                .map(double.tryParse)
+                .whereType<double>()
+                .toList();
+            if (nums.isEmpty) break;
+            final idle = nums.last;
+            final iowait = nums.length >= 2 ? nums[nums.length - 2] : 0.0;
+            final load = (100 - idle - iowait).clamp(0, 100).toDouble();
+            addSample(day, MetricType.cpuLoad, time, load);
+          case 'MEM':
+            final nums = rest.map(double.tryParse).whereType<double>().toList();
+            if (nums.length < 4) break;
+            final pct = nums[3];
+            final value = (pct >= 0 && pct <= 100)
+                ? pct
+                : (nums[0] + nums[1] + nums[2] > 0
+                      ? nums[2] / (nums[0] + nums[1] + nums[2]) * 100
+                      : 0.0);
+            addSample(day, MetricType.memory, time, value);
+          case 'NET':
+            final iface = rest.first;
+            if (iface == 'lo' || iface == 'IFACE') break;
+            final nums = rest
+                .skip(1)
+                .map(double.tryParse)
+                .whereType<double>()
+                .toList();
+            if (nums.length < 3) break;
+            // rxkB/s (Spalte 3) in Mbit/s umrechnen und über alle Interfaces summieren.
+            netTotals[time] =
+                (netTotals[time] ?? 0) + nums[2] * 8 * 1024 / 1000000;
+          case 'DISK':
+            if (rest.first != '/') break;
+            for (final token in rest.skip(1)) {
+              if (token.endsWith('%')) {
+                final value = double.tryParse(token.replaceAll('%', ''));
+                if (value != null) {
+                  addSample(day, MetricType.disk, time, value);
+                }
+                break;
+              }
+            }
+        }
+      }
+      for (final entry in netTotals.entries) {
+        final d =
+            '${entry.key.year}-${entry.key.month.toString().padLeft(2, '0')}-${entry.key.day.toString().padLeft(2, '0')}';
+        addSample(d, MetricType.network, entry.key, entry.value);
+      }
+      for (final byMetric in result.values) {
+        for (final list in byMetric.values) {
+          list.sort((a, b) => a.time.compareTo(b.time));
+        }
       }
     } catch (_) {}
     return result;

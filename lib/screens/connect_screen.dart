@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models.dart';
 import '../network_scan.dart';
 import '../pi_session.dart';
+import '../secure_credentials.dart';
 import '../widgets/formatting.dart';
 
 class ConnectScreen extends StatefulWidget {
@@ -35,6 +36,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
 
   AuthType _auth = AuthType.password;
   bool _obscure = true;
+  bool _rememberCredentials = false;
+  String? _loadedSecretProfileId;
+  final SecureCredentialStore _credentials = SecureCredentialStore();
+  final Map<String, Future<bool>> _secretExistsCache = {};
   bool _connecting = false;
   bool _scanning = false;
   bool _cancelScan = false;
@@ -50,6 +55,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
     _port = TextEditingController(text: '${p?.port ?? 22}');
     _username = TextEditingController(text: p?.username ?? 'pi');
     _passwordFocus.requestFocus();
+    if (p != null) {
+      unawaited(_loadStoredSecret(p));
+    }
   }
 
   @override
@@ -127,10 +135,67 @@ class _ConnectScreenState extends State<ConnectScreen> {
     return (trust: result ?? false, remember: remember);
   }
 
-  Future<void> _connect() async {
-    if (!_formKey.currentState!.validate()) return;
+  Future<bool> _secretExists(String profileId) {
+    return _secretExistsCache.putIfAbsent(
+      profileId,
+      () => _credentials.exists(profileId),
+    );
+  }
+
+  Future<void> _loadStoredSecret(PiProfile profile) async {
+    final secret = await _credentials.load(profile.id);
+    if (!mounted || secret == null) return;
+    setState(() {
+      _loadedSecretProfileId = profile.id;
+      _rememberCredentials = true;
+      if (secret.type == AuthType.password) {
+        _auth = AuthType.password;
+        _password.text = secret.password ?? '';
+      } else {
+        _auth = AuthType.privateKey;
+        _pem.text = secret.privateKeyPem ?? '';
+        _passphrase.text = secret.keyPassphrase ?? '';
+      }
+    });
+  }
+
+  Future<void> _doConnect(
+    PiProfile profile,
+    PiSecret secret, {
+    required bool remember,
+  }) async {
     FocusScope.of(context).unfocus();
     setState(() => _connecting = true);
+    try {
+      await session.connect(
+        profile: profile,
+        secret: secret,
+        onUnknownHostKey: _promptHostKey,
+      );
+      // Zugangsdaten nur nach erfolgreicher Verbindung speichern –
+      // oder vorhandene löschen, wenn der Nutzer nicht gespeichert haben möchte.
+      if (remember) {
+        await _credentials.save(profile.id, secret);
+      } else {
+        await _credentials.delete(profile.id);
+      }
+      _secretExistsCache.remove(profile.id);
+      if (!mounted) return;
+      // Beim Gerätewechsel (Route über der Hauptansicht) zurück zur App.
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (mounted) {
+        showError(context, session.lastError ?? e.toString());
+      }
+    } finally {
+      if (mounted) setState(() => _connecting = false);
+    }
+  }
+
+  Future<void> _connect() async {
+    if (!_formKey.currentState!.validate()) return;
     final host = _host.text.trim();
     final port = int.parse(_port.text.trim());
     final username = _username.text.trim();
@@ -146,24 +211,21 @@ class _ConnectScreenState extends State<ConnectScreen> {
             _pem.text,
             keyPassphrase: _passphrase.text.isEmpty ? null : _passphrase.text,
           );
-    try {
-      await session.connect(
-        profile: profile,
-        secret: secret,
-        onUnknownHostKey: _promptHostKey,
-      );
-      if (!mounted) return;
-      // Beim Gerätewechsel (Route über der Hauptansicht) zurück zur App.
-      if (Navigator.of(context).canPop()) {
-        Navigator.of(context).pop();
-      }
-    } catch (e) {
-      if (mounted) {
-        showError(context, session.lastError ?? e.toString());
-      }
-    } finally {
-      if (mounted) setState(() => _connecting = false);
+    await _doConnect(profile, secret, remember: _rememberCredentials);
+  }
+
+  Future<void> _connectWithStored(PiProfile profile) async {
+    final secret = await _credentials.load(profile.id);
+    if (secret == null) {
+      _applyProfile(profile);
+      return;
     }
+    setState(() {
+      _host.text = profile.host;
+      _port.text = '${profile.port}';
+      _username.text = profile.username;
+    });
+    await _doConnect(profile, secret, remember: true);
   }
 
   Future<void> _startScan() async {
@@ -221,6 +283,18 @@ class _ConnectScreenState extends State<ConnectScreen> {
       );
     });
     _passwordFocus.requestFocus();
+    final username = _username.text.trim();
+    final port = int.tryParse(_port.text.trim()) ?? host.port;
+    unawaited(
+      _loadStoredSecret(
+        PiProfile(
+          id: '$username@${host.host}:$port',
+          host: host.host,
+          port: port,
+          username: username,
+        ),
+      ),
+    );
     showSuccess(context, 'Host übernommen: ${host.host}. Jetzt anmelden.');
   }
 
@@ -230,7 +304,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _port.text = '${profile.port}';
       _username.text = profile.username;
       _auth = AuthType.password;
+      _loadedSecretProfileId = null;
     });
+    unawaited(_loadStoredSecret(profile));
     _passwordFocus.requestFocus();
   }
 
@@ -540,7 +616,48 @@ class _ConnectScreenState extends State<ConnectScreen> {
                                 ),
                               ),
                             ],
-                            const SizedBox(height: 20),
+                            const SizedBox(height: 12),
+                            CheckboxListTile(
+                              value: _rememberCredentials,
+                              onChanged: connecting
+                                  ? null
+                                  : (v) => setState(
+                                      () => _rememberCredentials = v ?? false,
+                                    ),
+                              controlAffinity: ListTileControlAffinity.leading,
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text(
+                                'Zugangsdaten auf diesem Gerät speichern',
+                                style: TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                              subtitle: const Text(
+                                'Verschlüsselt im Gerätespeicher (Android-Keystore bzw. Windows-Anmeldeinformationsverwaltung). Abgelegt wird nur nach erfolgreicher Verbindung.',
+                              ),
+                            ),
+                            if (_loadedSecretProfileId != null)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.check_circle_outline,
+                                      size: 17,
+                                      color: scheme.primary,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        'Gespeicherte Zugangsdaten für dieses Gerät wurden geladen.',
+                                        style: TextStyle(
+                                          color: scheme.onSurfaceVariant,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            const SizedBox(height: 8),
                             FilledButton.icon(
                               onPressed: connecting ? null : _connect,
                               icon: connecting
@@ -591,7 +708,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                             Text(
                               'Tipp: Auf Raspberry Pi OS ist SSH über '
                               'raspi-config oder „sudo systemctl enable --now ssh“ '
-                              'erreichbar. Passwörter werden nicht gespeichert.',
+                              'erreichbar. Ohne die Checkbox werden Zugangsdaten nicht gespeichert.',
                               style: TextStyle(
                                 color: scheme.onSurfaceVariant,
                                 fontSize: 13,
@@ -642,12 +759,44 @@ class _ConnectScreenState extends State<ConnectScreen> {
                                 ),
                               ),
                               subtitle: Text(session.profiles[i].subtitle),
-                              trailing: IconButton(
-                                tooltip: 'Gerät entfernen',
-                                icon: const Icon(Icons.delete_outline),
-                                onPressed: () => session.deleteProfile(
-                                  session.profiles[i].id,
-                                ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  FutureBuilder<bool>(
+                                    future: _secretExists(
+                                      session.profiles[i].id,
+                                    ),
+                                    builder: (context, snap) {
+                                      if (snap.data != true) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return IconButton(
+                                        tooltip: 'Direkt mit gespeicherten Zugangsdaten verbinden',
+                                        icon: const Icon(Icons.login_outlined),
+                                        onPressed: connecting
+                                            ? null
+                                            : () => _connectWithStored(
+                                                session.profiles[i],
+                                              ),
+                                      );
+                                    },
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Gerät entfernen',
+                                    icon: const Icon(Icons.delete_outline),
+                                    onPressed: () async {
+                                      _secretExistsCache.remove(
+                                        session.profiles[i].id,
+                                      );
+                                      await _credentials.delete(
+                                        session.profiles[i].id,
+                                      );
+                                      session.deleteProfile(
+                                        session.profiles[i].id,
+                                      );
+                                    },
+                                  ),
+                                ],
                               ),
                               onTap: () => _applyProfile(session.profiles[i]),
                             ),

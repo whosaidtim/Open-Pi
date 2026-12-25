@@ -114,7 +114,8 @@ class DeviceScreen extends StatelessWidget {
                 Text(
                   t == null
                       ? 'Warte auf erste Messwerte vom Pi …'
-                      : 'Aktualisiert ${formatTime(session.lastSampleAt)} Uhr · per SSH vom Pi',
+                      : 'Aktualisiert ${formatTime(session.lastSampleAt)} Uhr · per SSH vom Pi'
+                            '${session.hasHistoricalData ? ' · mit Verlauf von vor der Verbindung' : ''}',
                   style: TextStyle(
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),

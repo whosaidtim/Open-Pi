@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models.dart';
 import '../pi_session.dart';
+import '../secure_credentials.dart';
 import '../theme.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -222,6 +223,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   icon: const Icon(Icons.link_off),
                                   label: const Text('Verbindung trennen'),
                                 ),
+                                const SizedBox(height: 8),
+                                TextButton.icon(
+                                  onPressed: () async {
+                                    final messenger = ScaffoldMessenger.of(
+                                      context,
+                                    );
+                                    await SecureCredentialStore().delete(
+                                      currentProfile.id,
+                                    );
+                                    messenger.showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Gespeicherte Zugangsdaten für dieses Gerät wurden gelöscht.',
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                  icon: const Icon(Icons.key_off_outlined),
+                                  label: const Text(
+                                    'Gespeicherte Zugangsdaten löschen',
+                                  ),
+                                ),
                               ],
                             ),
                     ),
@@ -323,7 +346,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         'Dateien per SFTP). Passwörter und private Schlüssel '
                         'werden nicht gespeichert; nur Verbindungsprofile '
                         'und vertraute Host-Key-Fingerprint werden lokal '
-                        'auf diesem Gerät abgelegt. Benachrichtigungen bei '
+                        'auf diesem Gerät abgelegt. Zugangsdaten werden nur gespeichert, wenn du die Checkbox im Login-Screen aktivierst – verschlüsselt im Gerätespeicher. Benachrichtigungen bei '
                         'Grenzwertüberschreitung werden lokal auf dem Gerät '
                         'erzeugt, solange die App verbunden ist.',
                         style: TextStyle(color: scheme.onSurfaceVariant),

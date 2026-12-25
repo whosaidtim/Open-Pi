@@ -56,7 +56,7 @@ class MetricDetailScreen extends StatelessWidget {
         listenable: session,
         builder: (context, _) {
           final t = session.telemetry;
-          final samples = session.history[metric] ?? const [];
+          final samples = session.allSamplesFor(metric);
           final values = samples.map((s) => s.value).toList();
           final value = t?.valueFor(metric);
           final status = t?.statusFor(metric) ?? 'Nicht verfügbar';
@@ -147,7 +147,7 @@ class MetricDetailScreen extends StatelessWidget {
                           Row(
                             children: [
                               Text(
-                                'Verlauf seit Verbindung',
+                                'Verlauf (auch vor dieser Verbindung)',
                                 style: TextStyle(
                                   color: scheme.onSurfaceVariant,
                                 ),

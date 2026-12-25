@@ -34,7 +34,7 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
   }
 
   Future<void> _load() async {
-    final stored = await session.loadStoredHistory();
+    final stored = await session.loadAllHistoryByDay();
     if (!mounted) return;
     final days = stored.keys.toList()..sort();
     setState(() {
@@ -71,14 +71,14 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
     );
     final times = <DateTime>{};
     for (final metric in MetricType.values) {
-      for (final s in session.history[metric] ?? const <MetricSample>[]) {
+      for (final s in session.allSamplesFor(metric)) {
         times.add(s.time);
       }
     }
     final sorted = times.toList()..sort();
     double? valueAt(MetricType m, DateTime t) {
       MetricSample? best;
-      for (final s in session.history[m] ?? const <MetricSample>[]) {
+      for (final s in session.allSamplesFor(m)) {
         if (s.time == t) return s.value;
         if (s.time.isBefore(t)) best = s;
       }
@@ -141,7 +141,7 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
                       ButtonSegment(
                         value: false,
                         icon: Icon(Icons.today_outlined),
-                        label: Text('Diese Sitzung'),
+                        label: Text('Gesamter Verlauf'),
                       ),
                       ButtonSegment(
                         value: true,
@@ -323,7 +323,7 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
 
   Widget _sessionCard(BuildContext context, MetricType metric) {
     final scheme = Theme.of(context).colorScheme;
-    final samples = session.history[metric] ?? const <MetricSample>[];
+    final samples = session.allSamplesFor(metric);
     final values = samples.map((s) => s.value).toList();
     final current = session.telemetry?.valueFor(metric);
     return Card(
@@ -355,7 +355,7 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
             const SizedBox(height: 2),
             Text(
               values.isEmpty
-                  ? 'Keine Messwerte in dieser Sitzung.'
+                  ? 'Keine Messwerte gefunden.'
                   : 'Ø ${_fmt(metric, _avg(values))} · Max ${_fmt(metric, _max(values))} · ${values.length} Messungen',
               style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
             ),

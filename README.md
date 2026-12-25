@@ -31,4 +31,6 @@ flutter run -d windows   # Windows
 flutter run              # Android (Gerät/Emulator wählen)
 ```
 
-Passwörter und private Schlüssel werden nicht gespeichert. Gespeichert werden nur Verbindungsprofile und vertraute Host-Key-Fingerprints auf dem jeweiligen Gerät.
+Passwörter und private Schlüssel werden nur gespeichert, wenn du die Checkbox im Login-Screen aktivierst – dann verschlüsselt im Gerätespeicher (Android-Keystore bzw. Windows-Anmeldeinformationsverwaltung). Gespeichert werden außerdem Verbindungsprofile und vertraute Host-Key-Fingerprints auf dem jeweiligen Gerät.
+
+Die Auslastungshistorie umfasst neben der aktuellen Sitzung auch frühere, lokal gespeicherte Sitzungen sowie – falls auf dem Pi vorhanden – die letzten 7 Tage aus den sysstat-Daten (`sar`) des Raspberry Pi.
