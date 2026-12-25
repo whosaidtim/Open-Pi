@@ -279,9 +279,18 @@ Future<List<DiscoveredHost>> _probeHosts(
   for (var start = 0; start < hostList.length; start += batchSize) {
     if (isCancelled()) break;
     final batch = hostList.skip(start).take(batchSize).toList();
+    // Harte Obergrenze pro Batch: Selbst wenn einzelne Sockets auf
+    // Android im ARP-/Connect-Zustand hängen bleiben sollten, läuft
+    // der Fortschritt weiter und der Scan hängt niemals bei 0 fest.
     final results = await Future.wait(
-      batch.map((h) => _probeHost(h, port, source)),
-    );
+      batch.map(
+        (h) => _probeHost(
+          h,
+          port,
+          source,
+        ).timeout(const Duration(seconds: 5), onTimeout: () => null),
+      ),
+    ).timeout(const Duration(seconds: 6), onTimeout: () => []);
     scanned += batch.length;
     onProgress?.call(scanned, hostList.length);
     // Deduplizierung erfolgt ausschließlich im zentralen add()-Callback
@@ -329,7 +338,10 @@ Future<({Set<String> ips, Set<String> names})> _mdnsDiscovery(
 
   try {
     if (interfaces.isEmpty) {
-      final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      final socket = await RawDatagramSocket.bind(
+        InternetAddress.anyIPv4,
+        0,
+      ).timeout(const Duration(seconds: 2));
       sockets.add(socket);
       listen(socket);
       try {
@@ -347,9 +359,15 @@ Future<({Set<String> ips, Set<String> names})> _mdnsDiscovery(
       for (final lan in interfaces) {
         RawDatagramSocket socket;
         try {
-          socket = await RawDatagramSocket.bind(lan.address, 5353);
+          socket = await RawDatagramSocket.bind(
+            lan.address,
+            5353,
+          ).timeout(const Duration(seconds: 2));
         } catch (_) {
-          socket = await RawDatagramSocket.bind(lan.address, 0);
+          socket = await RawDatagramSocket.bind(
+            lan.address,
+            0,
+          ).timeout(const Duration(seconds: 2));
         }
         sockets.add(socket);
         listen(socket);
@@ -518,9 +536,12 @@ Future<Set<String>> _arpNeighborIps(Set<String> subnetBases) async {
   final result = <String>{};
   if (subnetBases.isEmpty) return result;
   try {
-    final file = File('/proc/net/arp');
-    if (!await file.exists()) return result;
-    final lines = await file.readAsLines().timeout(const Duration(seconds: 2));
+    // Kein exists() vorher: Auf modernen Android-Versionen verweigert
+    // SELinux den Zugriff auf /proc/net/arp, und die Prüfung kann dort
+    // hängen bleiben. Hartes Timeout auf dem Lesen selbst schützt davor.
+    final lines = await File('/proc/net/arp')
+        .readAsLines()
+        .timeout(const Duration(seconds: 1));
     for (final line in lines.skip(1)) {
       final parts = line
           .trim()
