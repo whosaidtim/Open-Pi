@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 class DiscoveredHost {
@@ -269,6 +270,14 @@ class _ScanState {
       'total': total,
     });
   }
+
+  /// Diagnoseausgabe – landet über den Haupt-Isolat-Callback im Logcat.
+  /// Nur im Debug-Build aktiv (kDebugMode ist konstant, wird im Release
+  /// herausoptimiert).
+  void log(String message) {
+    if (!kDebugMode) return;
+    send({'type': 'log', 'message': message});
+  }
 }
 
 /// Prüft eine Hostliste in Batches. Jede Einzelprüfung ist zusätzlich
@@ -289,6 +298,9 @@ Future<void> _probeList(
   for (var i = 0; i < hosts.length; i += concurrency) {
     if (isCancelled()) return;
     final batch = hosts.sublist(i, min(i + concurrency, hosts.length));
+    if (i == 0) {
+      state.log('$source: erster Batch mit ${batch.length} Hosts …');
+    }
     final results = await Future.wait(
       batch.map((h) async {
         final result =
@@ -310,6 +322,9 @@ Future<void> _probeList(
       if (host != null) state.add(host);
     }
     done += batch.length;
+    if (i == 0) {
+      state.log('$source: erster Batch fertig ($done/${hosts.length})');
+    }
     onProgress?.call(done, hosts.length);
   }
 }
@@ -381,9 +396,11 @@ Future<void> _hostnamePhase(
   );
 }
 
-/// Klassische mDNS-Abfrage per Multicast (und Broadcast als Hilfe auf
-/// manchen Android-Geräten). Alle Sockets werden auf einem freien
-/// Quellport gebunden, damit Avahi/Bonjour als Unicast-Antwort antworten.
+/// Klassische mDNS-Abfrage per Multicast. Alle Sockets werden auf einem
+/// freien Quellport gebunden, damit Avahi/Bonjour als Unicast-Antwort
+/// antworten. Bewusst KEIN Broadcast-Versand: Dart setzt kein
+/// SO_BROADCAST, Android quittiert Sendungen an die Broadcast-Adresse
+/// asynchron mit „Permission denied" und würde sonst das Isolat beenden.
 Future<void> _mdnsMulticastPhase(
   List<_LanInterface> interfaces,
   _ScanState state,
@@ -398,20 +415,25 @@ Future<void> _mdnsMulticastPhase(
 
   void attach(RawDatagramSocket socket) {
     subs.add(
-      socket.listen((event) {
-        if (event != RawSocketEvent.read) return;
-        final datagram = socket.receive();
-        if (datagram == null) return;
-        try {
-          final parsed = parseMdnsResponses(datagram.data);
-          ips.addAll(parsed.ips);
-          names.addAll(parsed.names);
-          final addr = datagram.address;
-          if (addr.type == InternetAddressType.IPv4 && !addr.isLoopback) {
-            ips.add(addr.address);
-          }
-        } catch (_) {}
-      }),
+      socket.listen(
+        (event) {
+          if (event != RawSocketEvent.read) return;
+          final datagram = socket.receive();
+          if (datagram == null) return;
+          try {
+            final parsed = parseMdnsResponses(datagram.data);
+            ips.addAll(parsed.ips);
+            names.addAll(parsed.names);
+            final addr = datagram.address;
+            if (addr.type == InternetAddressType.IPv4 && !addr.isLoopback) {
+              ips.add(addr.address);
+            }
+          } catch (_) {}
+        },
+        // Ohne onError würde ein Socket-Fehler als uncaught async error
+        // das gesamte Scan-Isolat beenden.
+        onError: (_) {},
+      ),
     );
   }
 
@@ -472,11 +494,6 @@ Future<void> _mdnsMulticastPhase(
           try {
             socket.send(packet, multicast, 5353);
           } catch (_) {}
-          for (final lan in interfaces) {
-            try {
-              socket.send(packet, InternetAddress(lan.broadcastAddress), 5353);
-            } catch (_) {}
-          }
         }
       }
       await Future<void>.delayed(const Duration(milliseconds: 650));
@@ -559,7 +576,7 @@ Future<void> _unicastSweepPhase(
       if (addr.type == InternetAddressType.IPv4 && !addr.isLoopback) {
         responders.add(addr.address);
       }
-    });
+    }, onError: (_) {});
     final packets = [
       buildMdnsQuery('_ssh._tcp.local', 12),
       buildMdnsQuery('raspberrypi.local', 1),
@@ -663,7 +680,11 @@ Future<void> _runScan({
   send({'type': 'started'});
   final state = _ScanState(send);
   try {
+    state.log('Start: primaryIp=$primaryIp, seeds=$seedHosts');
     final interfaces = await _resolveInterfaces(primaryIp);
+    state.log(
+      'Interfaces: ${interfaces.map((i) => '${i.address.address}(${i.subnetBase})').join(', ')}',
+    );
     if (interfaces.isEmpty) {
       state.progress(
         'Keine lokale Schnittstelle gefunden – prüfe Hostnamen und mDNS …',
@@ -682,6 +703,7 @@ Future<void> _runScan({
     //    sofort prüfen – der eigene Pi ist damit meist in <1 Sekunde da.
     final ownIps = interfaces.map((i) => i.address.address).toSet();
     final seedIps = await _resolveSeedHosts(seedHosts, ownIps);
+    state.log('Seeds aufgelöst: ${seedIps.join(', ')}');
     if (seedIps.isNotEmpty && !isCancelled()) {
       state.progress('Prüfe gespeicherte Geräte …', 0, 0);
       await _probeList(
@@ -695,27 +717,43 @@ Future<void> _runScan({
       );
     }
 
-    Future<void> safe(Future<void> Function() task, Duration limit) async {
+    Future<void> safe(
+      String name,
+      Future<void> Function() task,
+      Duration limit,
+    ) async {
+      final watch = Stopwatch()..start();
+      state.log('Phase $name startet');
       try {
-        await task().timeout(limit, onTimeout: () {});
-      } catch (_) {}
+        await task().timeout(
+          limit,
+          onTimeout: () => state.log('Phase $name: Zeitlimit erreicht'),
+        );
+        state.log('Phase $name beendet (${watch.elapsedMilliseconds} ms)');
+      } catch (e) {
+        state.log('Phase $name Fehler: $e');
+      }
     }
 
     // 2) mDNS, Hostnamen, UDP-Sweep und TCP-Scan parallel.
     await Future.wait([
       safe(
+        'Hostnamen',
         () => _hostnamePhase(state, port, isCancelled),
         const Duration(seconds: 15),
       ),
       safe(
+        'mDNS',
         () => _mdnsMulticastPhase(interfaces, state, port, isCancelled),
         const Duration(seconds: 15),
       ),
       safe(
+        'UDP-Sweep',
         () => _unicastSweepPhase(interfaces, state, port, isCancelled),
         const Duration(seconds: 15),
       ),
       safe(
+        'TCP-Scan',
         () => _tcpSweepPhase(interfaces, state, port, isCancelled),
         const Duration(seconds: 80),
       ),
@@ -777,8 +815,19 @@ Future<List<DiscoveredHost>> scanNetwork({
   Timer? cancelTimer;
 
   void handleMessage(dynamic message) {
+    if (message is List) {
+      // Vom Isolat gemeldeter Fehler (onError-Callback).
+      if (kDebugMode) {
+        debugPrint(
+          '[OpenPiScan] Isolatfehler: ${message.isEmpty ? '' : message.first}',
+        );
+      }
+      return;
+    }
     if (message is! Map) return;
     switch (message['type']) {
+      case 'log':
+        debugPrint('[OpenPiScan] ${message['message']}');
       case 'found':
         add(
           DiscoveredHost(
@@ -809,12 +858,22 @@ Future<List<DiscoveredHost>> scanNetwork({
 
     startWatchdog();
     try {
-      isolate = await Isolate.spawn(_scanIsolateEntry, <String, Object?>{
-        'sendPort': receivePort.sendPort,
-        'port': port,
-        'primaryIp': primaryIp,
-        'seedHosts': seedHosts,
-      }).timeout(const Duration(seconds: 4));
+      // errorsAreFatal: false + onError/onExit: Ein unbehandelter Fehler
+      // im Isolat beendet den Scan nicht mehr lautlos – er wird gemeldet
+      // und der Scan läuft weiter. onExit meldet null, sobald das Isolat
+      // endet (auch bei einem Absturz), damit die Oberfläche nie hängt.
+      isolate = await Isolate.spawn(
+        _scanIsolateEntry,
+        <String, Object?>{
+          'sendPort': receivePort.sendPort,
+          'port': port,
+          'primaryIp': primaryIp,
+          'seedHosts': seedHosts,
+        },
+        errorsAreFatal: false,
+        onError: receivePort.sendPort,
+        onExit: receivePort.sendPort,
+      ).timeout(const Duration(seconds: 4));
     } catch (_) {
       isolate = null;
     }
@@ -833,6 +892,12 @@ Future<List<DiscoveredHost>> scanNetwork({
     final ready = Completer<void>();
     final done = Completer<void>();
     sub = receivePort.listen((dynamic message) {
+      if (message == null) {
+        // onExit: Das Isolat hat geendet (normal oder unerwartet).
+        if (!ready.isCompleted) ready.complete();
+        if (!done.isCompleted) done.complete();
+        return;
+      }
       if (message is Map) {
         if (!ready.isCompleted) ready.complete();
         if (message['type'] == 'done' && !done.isCompleted) {
