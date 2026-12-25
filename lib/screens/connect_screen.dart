@@ -32,7 +32,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
   final _password = TextEditingController();
   final _pem = TextEditingController();
   final _passphrase = TextEditingController();
-  final _passwordFocus = FocusNode();
+  // Grundsatz: Textfelder werden NIE automatisch fokussiert – weder beim
+  // App-Start noch beim Übernehmen eines Treffers/Geräts. Die Tastatur
+  // öffnet nur, wenn der Nutzer selbst in ein Feld tippt.
 
   AuthType _auth = AuthType.password;
   bool _obscure = true;
@@ -71,7 +73,6 @@ class _ConnectScreenState extends State<ConnectScreen> {
     _password.dispose();
     _pem.dispose();
     _passphrase.dispose();
-    _passwordFocus.dispose();
     super.dispose();
   }
 
@@ -305,7 +306,6 @@ class _ConnectScreenState extends State<ConnectScreen> {
         ),
       );
     });
-    _passwordFocus.requestFocus();
     final username = _username.text.trim();
     final port = int.tryParse(_port.text.trim()) ?? host.port;
     unawaited(
@@ -318,7 +318,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
         ),
       ),
     );
-    showSuccess(context, 'Host übernommen: ${host.host}. Jetzt anmelden.');
+    showSuccess(context, 'Host übernommen: ${host.host}');
   }
 
   void _applyProfile(PiProfile profile) {
@@ -330,7 +330,6 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _loadedSecretProfileId = null;
     });
     unawaited(_loadStoredSecret(profile));
-    _passwordFocus.requestFocus();
   }
 
   /// Trefferzeile (zwei Zeilen, mittig zum Icon): „IP:Port“ als Titel,
@@ -667,7 +666,6 @@ class _ConnectScreenState extends State<ConnectScreen> {
                             if (_auth == AuthType.password)
                               TextFormField(
                                 controller: _password,
-                                focusNode: _passwordFocus,
                                 obscureText: _obscure,
                                 decoration: InputDecoration(
                                   labelText: 'Passwort',

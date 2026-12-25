@@ -131,7 +131,6 @@ class _FilesScreenState extends State<FilesScreen> {
         title: Text(title),
         content: TextField(
           controller: controller,
-          autofocus: true,
           decoration: InputDecoration(labelText: label),
           onSubmitted: (v) => Navigator.of(context).pop(v),
         ),
