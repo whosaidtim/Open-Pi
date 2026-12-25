@@ -333,9 +333,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
     _passwordFocus.requestFocus();
   }
 
-  /// Trefferzeile: „IP:Port“ als Titel, darunter die aus dem Scan
-  /// bekannten Geräteinformationen (gespeichertes Pi-Modell, Hostname,
-  /// SSH-Software) und die Fundquelle.
+  /// Trefferzeile (zwei Zeilen, mittig zum Icon): „IP:Port“ als Titel,
+  /// darunter die aus dem Scan bekannten Geräteinformationen
+  /// (gespeichertes Pi-Modell, Hostname, SSH-Software).
   ///
   /// Ohne SSH-Anmeldung sind nur Banner, Hostname und offener Port
   /// erkennbar – das Pi-Modell (z. B. „Raspberry Pi 4 Model B“) liefert
@@ -359,12 +359,13 @@ class _ConnectScreenState extends State<ConnectScreen> {
     final hostname = nonEmpty(host.hostname) ?? nonEmpty(profile?.name);
     final software = nonEmpty(host.softwareLabel);
 
-    final headline = model ?? hostname ?? software ?? 'SSH-Server';
-    final secondary = [
-      if (model != null && hostname != null) hostname,
-      if (software != null && software != headline) software,
-      host.source,
-    ].join(' · ');
+    // Nur zwei Zeilen: „IP:Port“ und eine Infozeile – die Fundquelle
+    // (Netzwerk-Scan/mDNS) ist für die Anzeige nicht interessant.
+    final info =
+        model ??
+        (hostname != null && software != null
+            ? '$hostname · $software'
+            : hostname ?? software ?? 'SSH-Server');
 
     return ListTile(
       contentPadding: EdgeInsets.zero,
@@ -381,32 +382,46 @@ class _ConnectScreenState extends State<ConnectScreen> {
         host.endpoint,
         style: const TextStyle(fontWeight: FontWeight.w600),
       ),
-      subtitle: Padding(
-        padding: const EdgeInsets.only(top: 2),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              headline,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: scheme.onSurfaceVariant),
-            ),
-            if (secondary.isNotEmpty)
-              Text(
-                secondary,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
-                  fontSize: 12,
-                ),
-              ),
-          ],
-        ),
+      subtitle: Text(
+        info,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: scheme.onSurfaceVariant),
       ),
       trailing: const Icon(Icons.chevron_right),
       onTap: () => _applyDiscovered(host),
+    );
+  }
+
+  /// Kleines Info-Icon, das Erklärtexte in einem Dialog öffnet – hält den
+  /// Screen selbst frei von langen Hinweistexten.
+  Widget _infoButton(
+    BuildContext context, {
+    required String title,
+    required String body,
+    String tooltip = 'Info',
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return IconButton(
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      iconSize: 20,
+      color: scheme.onSurfaceVariant,
+      icon: const Icon(Icons.info_outline),
+      onPressed: () => showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          icon: const Icon(Icons.info_outline),
+          title: Text(title),
+          content: SingleChildScrollView(child: Text(body)),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Verstanden'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -460,9 +475,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Open Pi spricht direkt per SSH mit deinem Pi – ohne '
-                    'zusätzliche Software auf dem Gerät. Suche im lokalen '
-                    'Netz oder verbinde dich manuell.',
+                    'Direkt per SSH – ohne Zusatzsoftware auf dem Pi.',
                     style: TextStyle(color: scheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 24),
@@ -478,13 +491,28 @@ class _ConnectScreenState extends State<ConnectScreen> {
                             children: [
                               Icon(Icons.radar_outlined, color: scheme.primary),
                               const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  'Netzwerk durchsuchen',
-                                  style: Theme.of(context).textTheme.titleMedium
-                                      ?.copyWith(fontWeight: FontWeight.bold),
-                                ),
+                              Text(
+                                'Netzwerk',
+                                style: Theme.of(context).textTheme.titleMedium
+                                    ?.copyWith(fontWeight: FontWeight.bold),
                               ),
+                              _infoButton(
+                                context,
+                                tooltip: 'Wie funktioniert die Suche?',
+                                title: 'Netzwerksuche',
+                                body:
+                                    'Open Pi sucht im lokalen Netz per mDNS '
+                                    '(Bonjour/Avahi), über bekannte '
+                                    '„.local“-Namen und per SSH-Port-Scan '
+                                    'der eigenen Subnetze. Gespeicherte '
+                                    'Geräte werden zuerst geprüft.\n\n'
+                                    'Tippe einen Treffer an, um ihn zu '
+                                    'übernehmen. Ohne Anmeldung sind nur '
+                                    'SSH-Banner, Hostname und offener Port '
+                                    'erkennbar – das Pi-Modell erscheint '
+                                    'nach dem ersten Login.',
+                              ),
+                              const Spacer(),
                               if (_scanning)
                                 TextButton(
                                   onPressed: () =>
@@ -495,17 +523,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
                                 FilledButton.icon(
                                   onPressed: _startScan,
                                   icon: const Icon(Icons.search),
-                                  label: const Text('Jetzt suchen'),
+                                  label: const Text('Suchen'),
                                 ),
                             ],
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Gefunden wird per mDNS, über bekannte '
-                            '„.local“-Namen und per Scan der eigenen '
-                            'Subnetze auf dem SSH-Port. Tippe einen '
-                            'Treffer an, um ihn zu übernehmen.',
-                            style: TextStyle(color: scheme.onSurfaceVariant),
                           ),
                           if (_scanning) ...[
                             const SizedBox(height: 16),
@@ -548,6 +568,21 @@ class _ConnectScreenState extends State<ConnectScreen> {
                                   'Manuell verbinden',
                                   style: Theme.of(context).textTheme.titleMedium
                                       ?.copyWith(fontWeight: FontWeight.bold),
+                                ),
+                                _infoButton(
+                                  context,
+                                  tooltip: 'Hinweise zu SSH und Zugangsdaten',
+                                  title: 'Manuell verbinden',
+                                  body:
+                                      'Auf Raspberry Pi OS ist SSH über '
+                                      '„sudo systemctl enable --now ssh“ '
+                                      'oder raspi-config erreichbar.\n\n'
+                                      'Zugangsdaten werden nur gespeichert, '
+                                      'wenn die Checkbox aktiviert ist – und '
+                                      'erst nach erfolgreicher Verbindung. '
+                                      'Sie liegen verschlüsselt im '
+                                      'Gerätespeicher (Android-Keystore bzw. '
+                                      'Windows-DPAPI).',
                                 ),
                               ],
                             ),
@@ -698,11 +733,26 @@ class _ConnectScreenState extends State<ConnectScreen> {
                               controlAffinity: ListTileControlAffinity.leading,
                               contentPadding: EdgeInsets.zero,
                               title: const Text(
-                                'Zugangsdaten auf diesem Gerät speichern',
+                                'Zugangsdaten speichern',
                                 style: TextStyle(fontWeight: FontWeight.w600),
                               ),
                               subtitle: const Text(
-                                'Verschlüsselt im Gerätespeicher (Android-Keystore bzw. Windows-Anmeldeinformationsverwaltung). Abgelegt wird nur nach erfolgreicher Verbindung.',
+                                'Verschlüsselt auf diesem Gerät',
+                              ),
+                              secondary: _infoButton(
+                                context,
+                                tooltip: 'Was wird gespeichert?',
+                                title: 'Zugangsdaten speichern',
+                                body:
+                                    'Passwort bzw. privater Schlüssel werden '
+                                    'ausschließlich auf diesem Gerät und nur '
+                                    'nach erfolgreicher Verbindung '
+                                    'verschlüsselt abgelegt (Android-Keystore '
+                                    'bzw. Windows-DPAPI).\n\n'
+                                    'Ohne Häkchen werden vorhandene '
+                                    'gespeicherte Daten gelöscht. Löschen '
+                                    'kannst du sie auch jederzeit in den '
+                                    'Einstellungen.',
                               ),
                             ),
                             if (_loadedSecretProfileId != null)
@@ -775,16 +825,6 @@ class _ConnectScreenState extends State<ConnectScreen> {
                                 ),
                               ),
                             ],
-                            const SizedBox(height: 12),
-                            Text(
-                              'Tipp: Auf Raspberry Pi OS ist SSH über '
-                              'raspi-config oder „sudo systemctl enable --now ssh“ '
-                              'erreichbar. Ohne die Checkbox werden Zugangsdaten nicht gespeichert.',
-                              style: TextStyle(
-                                color: scheme.onSurfaceVariant,
-                                fontSize: 13,
-                              ),
-                            ),
                           ],
                         ),
                       ),

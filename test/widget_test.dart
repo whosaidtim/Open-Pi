@@ -8,7 +8,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('Mit deinem Raspberry Pi verbinden'), findsOneWidget);
-    expect(find.text('Jetzt suchen'), findsOneWidget);
+    expect(find.text('Suchen'), findsOneWidget);
     expect(find.text('Manuell verbinden'), findsOneWidget);
   });
 }
