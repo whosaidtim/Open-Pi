@@ -42,6 +42,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
   final Map<String, Future<bool>> _secretExistsCache = {};
   bool _connecting = false;
   bool _scanning = false;
+  String? _scanStatus;
+  double? _scanProgress;
   bool _cancelScan = false;
   List<DiscoveredHost> _found = [];
 
@@ -233,6 +235,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _scanning = true;
       _cancelScan = false;
       _found = [];
+      _scanStatus = 'Suche läuft…';
+      _scanProgress = null;
     });
     try {
       final results = await scanNetwork(
@@ -242,6 +246,13 @@ class _ConnectScreenState extends State<ConnectScreen> {
           if (!mounted) return;
           setState(() {
             if (!_found.contains(host)) _found.add(host);
+          });
+        },
+        onProgress: (status, scanned, total) {
+          if (!mounted) return;
+          setState(() {
+            _scanStatus = status;
+            _scanProgress = total > 0 ? scanned / total : null;
           });
         },
       );
@@ -257,7 +268,13 @@ class _ConnectScreenState extends State<ConnectScreen> {
     } catch (e) {
       if (mounted) showError(context, 'Netzwerkscan fehlgeschlagen: $e');
     } finally {
-      if (mounted) setState(() => _scanning = false);
+      if (mounted) {
+        setState(() {
+          _scanning = false;
+          _scanStatus = null;
+          _scanProgress = null;
+        });
+      }
     }
   }
 
@@ -407,10 +424,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
                           ),
                           if (_scanning) ...[
                             const SizedBox(height: 16),
-                            const LinearProgressIndicator(),
+                            LinearProgressIndicator(value: _scanProgress),
                             const SizedBox(height: 8),
                             Text(
-                              'Suche läuft… offene SSH-Ports werden sofort angezeigt.',
+                              _scanStatus ?? 'Suche läuft… offene SSH-Ports werden sofort angezeigt.',
                               style: TextStyle(color: scheme.onSurfaceVariant),
                             ),
                           ],
