@@ -131,101 +131,142 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
           if (_loading) {
             return const Center(child: CircularProgressIndicator());
           }
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 980),
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-                children: [
-                  SegmentedButton<bool>(
-                    segments: const [
-                      ButtonSegment(
-                        value: false,
-                        icon: Icon(Icons.today_outlined),
-                        label: Text('Gesamter Verlauf'),
-                      ),
-                      ButtonSegment(
-                        value: true,
-                        icon: Icon(Icons.date_range_outlined),
-                        label: Text('Tage vergleichen'),
-                      ),
-                    ],
-                    selected: {_compare},
-                    onSelectionChanged: (s) =>
-                        setState(() => _compare = s.first),
-                  ),
-                  const SizedBox(height: 12),
-                  SysstatHintCard(session: session),
-                  if (_compare) ...[
-                    if (days.isEmpty)
-                      const Card(
-                        child: Padding(
-                          padding: EdgeInsets.all(18),
-                          child: Text(
-                            'Noch keine Tagesdaten. Die App speichert '
-                            'Messwerte lokal pro Tag.',
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final wide = constraints.maxWidth >= 1080;
+              final cards = _compare
+                  ? [
+                      for (final metric in MetricType.values)
+                        _compareCard(context, metric, scheme),
+                    ]
+                  : [
+                      for (final metric in MetricType.values)
+                        _sessionCard(context, metric),
+                    ];
+              return Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1280),
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+                    children: [
+                      SegmentedButton<bool>(
+                        segments: const [
+                          ButtonSegment(
+                            value: false,
+                            icon: Icon(Icons.today_outlined),
+                            label: Text('Gesamter Verlauf'),
                           ),
-                        ),
-                      )
-                    else ...[
-                      Row(
-                        children: [
-                          Expanded(
-                            child: DropdownButtonFormField<String>(
-                              initialValue: _dayA,
-                              decoration: const InputDecoration(
-                                labelText: 'Tag A',
-                              ),
-                              items: [
-                                for (final d in days)
-                                  DropdownMenuItem(
-                                    value: d,
-                                    child: Text(_dayLabel(d)),
-                                  ),
-                              ],
-                              onChanged: (v) => setState(() => _dayA = v),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: DropdownButtonFormField<String>(
-                              initialValue: _dayB,
-                              decoration: const InputDecoration(
-                                labelText: 'Tag B (Vergleich)',
-                              ),
-                              items: [
-                                const DropdownMenuItem<String>(
-                                  value: null,
-                                  child: Text('— keiner —'),
-                                ),
-                                for (final d in days)
-                                  DropdownMenuItem(
-                                    value: d,
-                                    child: Text(_dayLabel(d)),
-                                  ),
-                              ],
-                              onChanged: (v) => setState(() => _dayB = v),
-                            ),
+                          ButtonSegment(
+                            value: true,
+                            icon: Icon(Icons.date_range_outlined),
+                            label: Text('Tage vergleichen'),
                           ),
                         ],
+                        selected: {_compare},
+                        onSelectionChanged: (s) =>
+                            setState(() => _compare = s.first),
                       ),
+                      const SizedBox(height: 12),
+                      SysstatHintCard(session: session),
+                      if (_compare) ...[
+                        if (days.isEmpty)
+                          const Card(
+                            child: Padding(
+                              padding: EdgeInsets.all(18),
+                              child: Text(
+                                'Noch keine Tagesdaten. Die App speichert '
+                                'Messwerte lokal pro Tag.',
+                              ),
+                            ),
+                          )
+                        else ...[
+                          Row(
+                            children: [
+                              Expanded(
+                                child: DropdownButtonFormField<String>(
+                                  initialValue: _dayA,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Tag A',
+                                  ),
+                                  items: [
+                                    for (final d in days)
+                                      DropdownMenuItem(
+                                        value: d,
+                                        child: Text(_dayLabel(d)),
+                                      ),
+                                  ],
+                                  onChanged: (v) => setState(() => _dayA = v),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: DropdownButtonFormField<String>(
+                                  initialValue: _dayB,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Tag B (Vergleich)',
+                                  ),
+                                  items: [
+                                    const DropdownMenuItem<String>(
+                                      value: null,
+                                      child: Text('— keiner —'),
+                                    ),
+                                    for (final d in days)
+                                      DropdownMenuItem(
+                                        value: d,
+                                        child: Text(_dayLabel(d)),
+                                      ),
+                                  ],
+                                  onChanged: (v) => setState(() => _dayB = v),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
+                      const SizedBox(height: 16),
+                      ..._cardLayout(cards, wide),
+                      _systemEventsSection(context, scheme),
                     ],
-                  ],
-                  const SizedBox(height: 16),
-                  if (!_compare)
-                    for (final metric in MetricType.values)
-                      _sessionCard(context, metric),
-                  if (_compare)
-                    for (final metric in MetricType.values)
-                      _compareCard(context, metric, scheme),
-                  _systemEventsSection(context, scheme),
-                ],
-              ),
-            ),
+                  ),
+                ),
+              );
+            },
           );
         },
       ),
     );
+  }
+
+  /// Ordnet die Diagrammkarten an: auf schmalen Bildschirmen untereinander,
+  /// auf breiten (Windows/Tablet) zweispaltig, damit der Platz genutzt wird.
+  List<Widget> _cardLayout(List<Widget> cards, bool wide) {
+    if (!wide) {
+      return [
+        for (final card in cards)
+          Padding(padding: const EdgeInsets.only(bottom: 12), child: card),
+      ];
+    }
+    final rows = <Widget>[];
+    for (var i = 0; i < cards.length; i += 2) {
+      rows.add(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: cards[i]),
+              const SizedBox(width: 14),
+              Expanded(
+                child: i + 1 < cards.length
+                    ? cards[i + 1]
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return rows;
   }
 
   Widget _systemEventsSection(BuildContext context, ColorScheme scheme) {
@@ -373,9 +414,12 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
                 ),
                 child: MetricChart(
                   values: values,
+                  times: samples.map((s) => s.time).toList(),
                   color: metric.accent,
-                  height: 120,
+                  height: 170,
                   dark: true,
+                  valueFormatter: (v) => _fmt(metric, v),
+                  timeFormatter: (t) => formatTime(t),
                 ),
               )
             else

@@ -460,456 +460,460 @@ class _ConnectScreenState extends State<ConnectScreen> {
         builder: (context, _) {
           final connecting =
               _connecting || session.status == PiConnectionStatus.connecting;
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-                children: [
-                  const SizedBox(height: 4),
-                  Text(
-                    'Mit deinem Raspberry Pi verbinden',
-                    style: Theme.of(context).textTheme.headlineSmall
-                        ?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Direkt per SSH – ohne Zusatzsoftware auf dem Pi.',
-                    style: TextStyle(color: scheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 24),
-
-                  // -------- Netzwerkscan --------
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(Icons.radar_outlined, color: scheme.primary),
-                              const SizedBox(width: 12),
-                              Text(
-                                'Netzwerk',
-                                style: Theme.of(context).textTheme.titleMedium
-                                    ?.copyWith(fontWeight: FontWeight.bold),
-                              ),
-                              _infoButton(
-                                context,
-                                tooltip: 'Wie funktioniert die Suche?',
-                                title: 'Netzwerksuche',
-                                body:
-                                    'Sucht per mDNS, über „.local“-Namen '
-                                    'und per Port-Scan der eigenen Subnetze. '
-                                    'Bekannte Geräte kommen zuerst dran.\n\n'
-                                    'Ohne Login sind nur SSH-Banner, '
-                                    'Hostname und Port sichtbar. Das '
-                                    'Pi-Modell erscheint nach dem ersten Login.',
-                              ),
-                              const Spacer(),
-                              if (_scanning)
-                                TextButton(
-                                  onPressed: () =>
-                                      setState(() => _cancelScan = true),
-                                  child: const Text('Abbrechen'),
-                                )
-                              else
-                                FilledButton.icon(
-                                  onPressed: _startScan,
-                                  icon: const Icon(Icons.search),
-                                  label: const Text('Suchen'),
-                                ),
-                            ],
-                          ),
-                          if (_scanning) ...[
-                            const SizedBox(height: 16),
-                            LinearProgressIndicator(value: _scanProgress),
-                            const SizedBox(height: 8),
-                            Text(
-                              _scanStatus ?? 'Suche läuft… offene SSH-Ports werden sofort angezeigt.',
-                              style: TextStyle(color: scheme.onSurfaceVariant),
-                            ),
-                          ],
-                          if (_found.isNotEmpty) ...[
-                            const SizedBox(height: 12),
-                            const Divider(height: 1),
-                            for (final host in _found)
-                              _foundTile(context, host, scheme),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // -------- Manuelle Verbindung --------
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Form(
-                        key: _formKey,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final wide = constraints.maxWidth >= 1020;
+              final intro = _intro(context, scheme);
+              final network = _networkCard(context, scheme);
+              final manual = _manualCard(context, scheme, connecting);
+              final saved = _savedDevices(context, scheme, connecting);
+              return Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1160),
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+                    children: [
+                      intro,
+                      const SizedBox(height: 24),
+                      if (wide)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
-                              children: [
-                                Icon(
-                                  Icons.cable_outlined,
-                                  color: scheme.primary,
-                                ),
-                                const SizedBox(width: 12),
-                                Text(
-                                  'Manuell verbinden',
-                                  style: Theme.of(context).textTheme.titleMedium
-                                      ?.copyWith(fontWeight: FontWeight.bold),
-                                ),
-                                _infoButton(
-                                  context,
-                                  tooltip: 'Hinweise zu SSH und Zugangsdaten',
-                                  title: 'Manuell verbinden',
-                                  body:
-                                      'SSH auf dem Pi aktivieren:\n'
-                                      'sudo systemctl enable --now ssh\n\n'
-                                      'Zugangsdaten werden nur mit Häkchen '
-                                      'gespeichert – verschlüsselt auf diesem '
-                                      'Gerät und erst nach erfolgreichem Login.',
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 16),
-                            TextFormField(
-                              controller: _host,
-                              decoration: const InputDecoration(
-                                labelText: 'Host / IP-Adresse',
-                                hintText: '192.168.1.42 oder raspberrypi.local',
-                                prefixIcon: Icon(Icons.dns_outlined),
-                              ),
-                              keyboardType: TextInputType.url,
-                              textInputAction: TextInputAction.next,
-                              validator: (v) {
-                                final value = v?.trim() ?? '';
-                                if (value.isEmpty) {
-                                  return 'Bitte Host oder IP eingeben.';
-                                }
-                                if (value.contains(' ')) {
-                                  return 'Ungültiger Host.';
-                                }
-                                return null;
-                              },
-                            ),
-                            const SizedBox(height: 12),
-                            Row(
-                              children: [
-                                Expanded(
-                                  flex: 2,
-                                  child: TextFormField(
-                                    controller: _username,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Benutzername',
-                                      prefixIcon: Icon(Icons.person_outline),
-                                    ),
-                                    textInputAction: TextInputAction.next,
-                                    validator: (v) =>
-                                        (v == null || v.trim().isEmpty)
-                                        ? 'Benutzername fehlt.'
-                                        : null,
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: TextFormField(
-                                    controller: _port,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Port',
-                                      prefixIcon: Icon(Icons.settings_ethernet),
-                                    ),
-                                    keyboardType: TextInputType.number,
-                                    validator: (v) {
-                                      final p = int.tryParse(v ?? '');
-                                      if (p == null || p < 1 || p > 65535) {
-                                        return 'Port ungültig.';
-                                      }
-                                      return null;
-                                    },
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 16),
-                            SegmentedButton<AuthType>(
-                              segments: const [
-                                ButtonSegment(
-                                  value: AuthType.password,
-                                  icon: Icon(Icons.password_outlined),
-                                  label: Text('Passwort'),
-                                ),
-                                ButtonSegment(
-                                  value: AuthType.privateKey,
-                                  icon: Icon(Icons.key_outlined),
-                                  label: Text('Privater Schlüssel'),
-                                ),
-                              ],
-                              selected: {_auth},
-                              onSelectionChanged: (s) =>
-                                  setState(() => _auth = s.first),
-                            ),
-                            const SizedBox(height: 16),
-                            if (_auth == AuthType.password)
-                              TextFormField(
-                                controller: _password,
-                                obscureText: _obscure,
-                                decoration: InputDecoration(
-                                  labelText: 'Passwort',
-                                  hintText: 'SSH-Passwort des Pi-Benutzers',
-                                  prefixIcon: const Icon(Icons.lock_outline),
-                                  suffixIcon: IconButton(
-                                    tooltip: _obscure
-                                        ? 'Passwort anzeigen'
-                                        : 'Passwort verbergen',
-                                    icon: Icon(
-                                      _obscure
-                                          ? Icons.visibility_outlined
-                                          : Icons.visibility_off_outlined,
-                                    ),
-                                    onPressed: () =>
-                                        setState(() => _obscure = !_obscure),
-                                  ),
-                                ),
-                                onFieldSubmitted: (_) => _connect(),
-                                validator: (v) => (v == null || v.isEmpty)
-                                    ? 'Passwort eingeben.'
-                                    : null,
-                              )
-                            else ...[
-                              TextFormField(
-                                controller: _pem,
-                                decoration: const InputDecoration(
-                                  labelText: 'Privater Schlüssel (PEM)',
-                                  hintText:
-                                      '-----BEGIN OPENSSH PRIVATE KEY----- …',
-                                  prefixIcon: Icon(Icons.key_outlined),
-                                  alignLabelWithHint: true,
-                                ),
-                                minLines: 5,
-                                maxLines: 8,
-                                style: const TextStyle(
-                                  fontFamily: 'monospace',
-                                  fontSize: 12,
-                                ),
-                                validator: (v) =>
-                                    (v == null || v.trim().isEmpty)
-                                    ? 'Privaten Schlüssel einfügen.'
-                                    : null,
-                              ),
-                              const SizedBox(height: 12),
-                              TextFormField(
-                                controller: _passphrase,
-                                obscureText: true,
-                                decoration: const InputDecoration(
-                                  labelText: 'Passphrase (optional)',
-                                  prefixIcon: Icon(Icons.lock_outline),
-                                ),
-                              ),
-                            ],
-                            const SizedBox(height: 12),
-                            CheckboxListTile(
-                              value: _rememberCredentials,
-                              onChanged: connecting
-                                  ? null
-                                  : (v) => setState(
-                                      () => _rememberCredentials = v ?? false,
-                                    ),
-                              controlAffinity: ListTileControlAffinity.leading,
-                              contentPadding: EdgeInsets.zero,
-                              title: const Text(
-                                'Zugangsdaten speichern',
-                                style: TextStyle(fontWeight: FontWeight.w600),
-                              ),
-                              subtitle: const Text(
-                                'Verschlüsselt auf diesem Gerät',
-                              ),
-                              secondary: _infoButton(
-                                context,
-                                tooltip: 'Was wird gespeichert?',
-                                title: 'Zugangsdaten speichern',
-                                body:
-                                    'Passwort oder Schlüssel landen nur nach '
-                                    'erfolgreichem Login verschlüsselt auf '
-                                    'diesem Gerät (Android-Keystore bzw. '
-                                    'Windows-DPAPI).\n\n'
-                                    'Ohne Häkchen werden gespeicherte Daten '
-                                    'gelöscht – auch in den Einstellungen '
-                                    'möglich.',
-                              ),
-                            ),
-                            if (_loadedSecretProfileId != null)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      Icons.check_circle_outline,
-                                      size: 17,
-                                      color: scheme.primary,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: Text(
-                                        'Gespeicherte Zugangsdaten für dieses Gerät wurden geladen.',
-                                        style: TextStyle(
-                                          color: scheme.onSurfaceVariant,
-                                          fontSize: 13,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            const SizedBox(height: 8),
-                            FilledButton.icon(
-                              onPressed: connecting ? null : _connect,
-                              icon: connecting
-                                  ? const SizedBox(
-                                      width: 20,
-                                      height: 20,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2.5,
-                                      ),
-                                    )
-                                  : const Icon(Icons.login_outlined),
-                              label: Text(
-                                connecting ? 'Verbinde…' : 'Verbinden',
-                              ),
-                              style: FilledButton.styleFrom(
-                                minimumSize: const Size.fromHeight(52),
-                              ),
-                            ),
-                            if (session.lastError != null) ...[
-                              const SizedBox(height: 16),
-                              Container(
-                                padding: const EdgeInsets.all(14),
-                                decoration: BoxDecoration(
-                                  color: scheme.errorContainer,
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Icon(
-                                      Icons.error_outline,
-                                      color: scheme.onErrorContainer,
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Text(
-                                        session.lastError!,
-                                        style: TextStyle(
-                                          color: scheme.onErrorContainer,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
+                            Expanded(flex: 10, child: network),
+                            const SizedBox(width: 20),
+                            Expanded(flex: 11, child: manual),
                           ],
-                        ),
-                      ),
-                    ),
+                        )
+                      else ...[
+                        network,
+                        const SizedBox(height: 16),
+                        manual,
+                      ],
+                      saved,
+                    ],
                   ),
-
-                  // -------- Gespeicherte Geräte --------
-                  if (session.profiles.isNotEmpty) ...[
-                    const SizedBox(height: 24),
-                    Text(
-                      'Gespeicherte Geräte',
-                      style: Theme.of(context).textTheme.titleMedium
-                          ?.copyWith(fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 8),
-                    Card(
-                      child: Column(
-                        children: [
-                          for (var i = 0; i < session.profiles.length; i++) ...[
-                            if (i > 0)
-                              const Divider(
-                                height: 1,
-                                indent: 16,
-                                endIndent: 16,
-                              ),
-                            ListTile(
-                              leading: Container(
-                                width: 42,
-                                height: 42,
-                                decoration: BoxDecoration(
-                                  color: scheme.secondaryContainer,
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Icon(
-                                  Icons.developer_board_outlined,
-                                  color: scheme.onSecondaryContainer,
-                                ),
-                              ),
-                              title: Text(
-                                session.profiles[i].displayName,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              subtitle: Text(session.profiles[i].subtitle),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  FutureBuilder<bool>(
-                                    future: _secretExists(
-                                      session.profiles[i].id,
-                                    ),
-                                    builder: (context, snap) {
-                                      if (snap.data != true) {
-                                        return const SizedBox.shrink();
-                                      }
-                                      return IconButton(
-                                        tooltip: 'Direkt mit gespeicherten Zugangsdaten verbinden',
-                                        icon: const Icon(Icons.login_outlined),
-                                        onPressed: connecting
-                                            ? null
-                                            : () => _connectWithStored(
-                                                session.profiles[i],
-                                              ),
-                                      );
-                                    },
-                                  ),
-                                  IconButton(
-                                    tooltip: 'Gerät entfernen',
-                                    icon: const Icon(Icons.delete_outline),
-                                    onPressed: () async {
-                                      _secretExistsCache.remove(
-                                        session.profiles[i].id,
-                                      );
-                                      await _credentials.delete(
-                                        session.profiles[i].id,
-                                      );
-                                      session.deleteProfile(
-                                        session.profiles[i].id,
-                                      );
-                                    },
-                                  ),
-                                ],
-                              ),
-                              onTap: () => _applyProfile(session.profiles[i]),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
+                ),
+              );
+            },
           );
         },
       ),
+    );
+  }
+
+  Widget _intro(BuildContext context, ColorScheme scheme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 4),
+        Text(
+          'Mit deinem Raspberry Pi verbinden',
+          style: Theme.of(context).textTheme.headlineSmall
+              ?.copyWith(fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Direkt per SSH – ohne Zusatzsoftware auf dem Pi.',
+          style: TextStyle(color: scheme.onSurfaceVariant),
+        ),
+      ],
+    );
+  }
+
+  Widget _networkCard(BuildContext context, ColorScheme scheme) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.radar_outlined, color: scheme.primary),
+                const SizedBox(width: 12),
+                Text(
+                  'Netzwerk',
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.bold),
+                ),
+                _infoButton(
+                  context,
+                  tooltip: 'Wie funktioniert die Suche?',
+                  title: 'Netzwerksuche',
+                  body:
+                      'Sucht per mDNS, über „.local“-Namen '
+                      'und per Port-Scan der eigenen Subnetze. '
+                      'Bekannte Geräte kommen zuerst dran.\n\n'
+                      'Ohne Login sind nur SSH-Banner, '
+                      'Hostname und Port sichtbar. Das '
+                      'Pi-Modell erscheint nach dem ersten Login.',
+                ),
+                const Spacer(),
+                if (_scanning)
+                  TextButton(
+                    onPressed: () => setState(() => _cancelScan = true),
+                    child: const Text('Abbrechen'),
+                  )
+                else
+                  FilledButton.icon(
+                    onPressed: _startScan,
+                    icon: const Icon(Icons.search),
+                    label: const Text('Suchen'),
+                  ),
+              ],
+            ),
+            if (_scanning) ...[
+              const SizedBox(height: 16),
+              LinearProgressIndicator(value: _scanProgress),
+              const SizedBox(height: 8),
+              Text(
+                _scanStatus ??
+                    'Suche läuft… offene SSH-Ports werden sofort angezeigt.',
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              ),
+            ],
+            if (_found.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              const Divider(height: 1),
+              for (final host in _found) _foundTile(context, host, scheme),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _manualCard(
+    BuildContext context,
+    ColorScheme scheme,
+    bool connecting,
+  ) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Form(
+          key: _formKey,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.cable_outlined, color: scheme.primary),
+                  const SizedBox(width: 12),
+                  Text(
+                    'Manuell verbinden',
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                  _infoButton(
+                    context,
+                    tooltip: 'Hinweise zu SSH und Zugangsdaten',
+                    title: 'Manuell verbinden',
+                    body:
+                        'SSH auf dem Pi aktivieren:\n'
+                        'sudo systemctl enable --now ssh\n\n'
+                        'Zugangsdaten werden nur mit Häkchen '
+                        'gespeichert – verschlüsselt auf diesem '
+                        'Gerät und erst nach erfolgreichem Login.',
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _host,
+                decoration: const InputDecoration(
+                  labelText: 'Host / IP-Adresse',
+                  hintText: '192.168.1.42 oder raspberrypi.local',
+                  prefixIcon: Icon(Icons.dns_outlined),
+                ),
+                keyboardType: TextInputType.url,
+                textInputAction: TextInputAction.next,
+                validator: (v) {
+                  final value = v?.trim() ?? '';
+                  if (value.isEmpty) {
+                    return 'Bitte Host oder IP eingeben.';
+                  }
+                  if (value.contains(' ')) {
+                    return 'Ungültiger Host.';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 2,
+                    child: TextFormField(
+                      controller: _username,
+                      decoration: const InputDecoration(
+                        labelText: 'Benutzername',
+                        prefixIcon: Icon(Icons.person_outline),
+                      ),
+                      textInputAction: TextInputAction.next,
+                      validator: (v) => (v == null || v.trim().isEmpty)
+                          ? 'Benutzername fehlt.'
+                          : null,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextFormField(
+                      controller: _port,
+                      decoration: const InputDecoration(
+                        labelText: 'Port',
+                        prefixIcon: Icon(Icons.settings_ethernet),
+                      ),
+                      keyboardType: TextInputType.number,
+                      validator: (v) {
+                        final p = int.tryParse(v ?? '');
+                        if (p == null || p < 1 || p > 65535) {
+                          return 'Port ungültig.';
+                        }
+                        return null;
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              SegmentedButton<AuthType>(
+                segments: const [
+                  ButtonSegment(
+                    value: AuthType.password,
+                    icon: Icon(Icons.password_outlined),
+                    label: Text('Passwort'),
+                  ),
+                  ButtonSegment(
+                    value: AuthType.privateKey,
+                    icon: Icon(Icons.key_outlined),
+                    label: Text('Privater Schlüssel'),
+                  ),
+                ],
+                selected: {_auth},
+                onSelectionChanged: (s) => setState(() => _auth = s.first),
+              ),
+              const SizedBox(height: 16),
+              if (_auth == AuthType.password)
+                TextFormField(
+                  controller: _password,
+                  obscureText: _obscure,
+                  decoration: InputDecoration(
+                    labelText: 'Passwort',
+                    hintText: 'SSH-Passwort des Pi-Benutzers',
+                    prefixIcon: const Icon(Icons.lock_outline),
+                    suffixIcon: IconButton(
+                      tooltip: _obscure
+                          ? 'Passwort anzeigen'
+                          : 'Passwort verbergen',
+                      icon: Icon(
+                        _obscure
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                      onPressed: () => setState(() => _obscure = !_obscure),
+                    ),
+                  ),
+                  onFieldSubmitted: (_) => _connect(),
+                  validator: (v) =>
+                      (v == null || v.isEmpty) ? 'Passwort eingeben.' : null,
+                )
+              else ...[
+                TextFormField(
+                  controller: _pem,
+                  decoration: const InputDecoration(
+                    labelText: 'Privater Schlüssel (PEM)',
+                    hintText: '-----BEGIN OPENSSH PRIVATE KEY----- …',
+                    prefixIcon: Icon(Icons.key_outlined),
+                    alignLabelWithHint: true,
+                  ),
+                  minLines: 5,
+                  maxLines: 8,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                  validator: (v) => (v == null || v.trim().isEmpty)
+                      ? 'Privaten Schlüssel einfügen.'
+                      : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _passphrase,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Passphrase (optional)',
+                    prefixIcon: Icon(Icons.lock_outline),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              CheckboxListTile(
+                value: _rememberCredentials,
+                onChanged: connecting
+                    ? null
+                    : (v) => setState(() => _rememberCredentials = v ?? false),
+                controlAffinity: ListTileControlAffinity.leading,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Zugangsdaten speichern',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text('Verschlüsselt auf diesem Gerät'),
+                secondary: _infoButton(
+                  context,
+                  tooltip: 'Was wird gespeichert?',
+                  title: 'Zugangsdaten speichern',
+                  body:
+                      'Passwort oder Schlüssel landen nur nach '
+                      'erfolgreichem Login verschlüsselt auf '
+                      'diesem Gerät (Android-Keystore bzw. '
+                      'Windows-DPAPI).\n\n'
+                      'Ohne Häkchen werden gespeicherte Daten '
+                      'gelöscht – auch in den Einstellungen '
+                      'möglich.',
+                ),
+              ),
+              if (_loadedSecretProfileId != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.check_circle_outline,
+                        size: 17,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Gespeicherte Zugangsdaten für dieses Gerät wurden geladen.',
+                          style: TextStyle(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                onPressed: connecting ? null : _connect,
+                icon: connecting
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      )
+                    : const Icon(Icons.login_outlined),
+                label: Text(connecting ? 'Verbinde…' : 'Verbinden'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(52),
+                ),
+              ),
+              if (session.lastError != null) ...[
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: scheme.errorContainer,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.error_outline, color: scheme.onErrorContainer),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          session.lastError!,
+                          style: TextStyle(color: scheme.onErrorContainer),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _savedDevices(
+    BuildContext context,
+    ColorScheme scheme,
+    bool connecting,
+  ) {
+    if (session.profiles.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 24),
+        Text(
+          'Gespeicherte Geräte',
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: Column(
+            children: [
+              for (var i = 0; i < session.profiles.length; i++) ...[
+                if (i > 0) const Divider(height: 1, indent: 16, endIndent: 16),
+                ListTile(
+                  leading: Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: scheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Icons.developer_board_outlined,
+                      color: scheme.onSecondaryContainer,
+                    ),
+                  ),
+                  title: Text(
+                    session.profiles[i].displayName,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(session.profiles[i].subtitle),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      FutureBuilder<bool>(
+                        future: _secretExists(session.profiles[i].id),
+                        builder: (context, snap) {
+                          if (snap.data != true) {
+                            return const SizedBox.shrink();
+                          }
+                          return IconButton(
+                            tooltip: 'Direkt mit gespeicherten Zugangsdaten verbinden',
+                            icon: const Icon(Icons.login_outlined),
+                            onPressed: connecting
+                                ? null
+                                : () => _connectWithStored(session.profiles[i]),
+                          );
+                        },
+                      ),
+                      IconButton(
+                        tooltip: 'Gerät entfernen',
+                        icon: const Icon(Icons.delete_outline),
+                        onPressed: () async {
+                          _secretExistsCache.remove(session.profiles[i].id);
+                          await _credentials.delete(session.profiles[i].id);
+                          session.deleteProfile(session.profiles[i].id);
+                        },
+                      ),
+                    ],
+                  ),
+                  onTap: () => _applyProfile(session.profiles[i]),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

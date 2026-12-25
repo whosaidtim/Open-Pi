@@ -38,6 +38,15 @@ class MetricDetailScreen extends StatelessWidget {
           'sonst steht hier „Nicht verfügbar“.',
   };
 
+  String _formatValue(double v) => switch (metric) {
+    MetricType.temperature => '${v.toStringAsFixed(1)} °C',
+    MetricType.cpuLoad ||
+    MetricType.memory ||
+    MetricType.disk => '${v.round()} %',
+    MetricType.network => '${v.toStringAsFixed(2)} Mbit/s',
+    MetricType.power => '${v.toStringAsFixed(1)} W',
+  };
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -67,204 +76,274 @@ class MetricDetailScreen extends StatelessWidget {
               : status == 'Im normalen Bereich'
               ? const Color(0xFF2E7D32)
               : scheme.onSurfaceVariant;
+          final summary = _summary(context, t, value, status, statusColor);
 
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 860),
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: metric.accent.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Icon(metric.icon, color: metric.accent),
-                      ),
-                      const SizedBox(width: 12),
-                      Text(
-                        metric.title,
-                        style: Theme.of(context).textTheme.titleLarge
-                            ?.copyWith(fontWeight: FontWeight.bold),
-                      ),
-                      const Spacer(),
-                      if (metric == MetricType.memory &&
-                          t?.memoryUsedGb != null &&
-                          t?.memoryTotalGb != null)
-                        Chip(
-                          label: Text(
-                            '${t!.memoryUsedGb!.toStringAsFixed(1)} GB/${t.memoryTotalGb!.toStringAsFixed(1)} GB',
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    value == null
-                        ? '—'
-                        : '${t!.formattedValue(metric)}${metric.isPercent ? '%' : ' ${metric.unit}'}',
-                    style: Theme.of(context).textTheme.displaySmall
-                        ?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    status,
-                    style: TextStyle(
-                      color: statusColor,
-                      fontWeight: FontWeight.w600,
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final wide = constraints.maxWidth >= 1000;
+              if (!wide) {
+                return Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 860),
+                    child: ListView(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+                      children: [
+                        summary,
+                        const SizedBox(height: 8),
+                        _chartCard(context, samples, values, false),
+                        if (metric == MetricType.memory) ...[
+                          const SizedBox(height: 14),
+                          _swapCard(context, t),
+                        ],
+                        if (metric == MetricType.cpuLoad) ...[
+                          const SizedBox(height: 14),
+                          ThrottleCard(session: session),
+                        ],
+                        const SizedBox(height: 14),
+                        _thresholdsCard(context),
+                        const SizedBox(height: 14),
+                        _explanationCard(context),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Text(
-                        'Aktualisiert: ${formatTime(session.lastSampleAt)}',
-                        style: TextStyle(color: scheme.onSurfaceVariant),
-                      ),
-                      const Spacer(),
-                      IconButton.filledTonal(
-                        tooltip: 'Aktivitätsprotokoll',
-                        icon: const Icon(Icons.history),
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => ActivityLogScreen(session: session),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
+                );
+              }
+
+              // Breite Bildschirme (Windows/Tablet): links Kennzahlen und
+              // Erklärungen, rechts das große Diagramm.
+              return SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1440),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(
+                          width: 380,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Text(
-                                'Verlauf (auch vor dieser Verbindung)',
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
+                              Card(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(18),
+                                  child: summary,
                                 ),
                               ),
-                              const Spacer(),
-                              if (values.isNotEmpty)
-                                Chip(
-                                  label: Text(
-                                    '${metric == MetricType.temperature ? values.last.round() : values.last.toStringAsFixed(1)}${metric.isPercent
-                                        ? '%'
-                                        : metric == MetricType.temperature
-                                        ? '°C'
-                                        : ''}',
-                                  ),
-                                ),
+                              const SizedBox(height: 14),
+                              _thresholdsCard(context),
+                              const SizedBox(height: 14),
+                              _explanationCard(context),
                             ],
                           ),
-                          const SizedBox(height: 10),
-                          if (values.length < 2)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 36),
-                              child: Text(
-                                'Noch zu wenige Messwerte (${values.length}). '
-                                'Der Verlauf füllt sich mit jeder Aktualisierung (alle 3 Sekunden).',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            )
-                          else
-                            MetricChart(
-                              values: values,
-                              color: metric.accent,
-                              height: 210,
-                            ),
-                          const SizedBox(height: 8),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        ),
+                        const SizedBox(width: 20),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Text(
-                                samples.isEmpty
-                                    ? ''
-                                    : formatTime(samples.first.time),
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
-                                  fontSize: 12,
-                                ),
-                              ),
-                              Text(
-                                samples.isEmpty
-                                    ? ''
-                                    : formatTime(samples.last.time),
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
-                                  fontSize: 12,
-                                ),
-                              ),
+                              _chartCard(context, samples, values, true),
+                              if (metric == MetricType.memory) ...[
+                                const SizedBox(height: 14),
+                                _swapCard(context, t),
+                              ],
+                              if (metric == MetricType.cpuLoad) ...[
+                                const SizedBox(height: 14),
+                                ThrottleCard(session: session),
+                              ],
                             ],
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
-                  if (metric == MetricType.memory) ...[
-                    const SizedBox(height: 14),
-                    _swapCard(context, t),
-                  ],
-                  if (metric == MetricType.cpuLoad) ...[
-                    const SizedBox(height: 14),
-                    ThrottleCard(session: session),
-                  ],
-                  const SizedBox(height: 14),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(18),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Schwellenwerte',
-                            style: Theme.of(context).textTheme.titleSmall
-                                ?.copyWith(fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 10),
-                          _thresholdRow(
-                            context,
-                            const Color(0xFFEF6C00),
-                            'Warnung',
-                            '${metric.warningThreshold.round()}${metric.unit} – ab hier erscheint ein Alarm (siehe Alarme).',
-                          ),
-                          const SizedBox(height: 8),
-                          _thresholdRow(
-                            context,
-                            scheme.error,
-                            'Kritisch',
-                            '${metric.criticalThreshold.round()}${metric.unit} – ab hier gilt der Wert als kritisch.',
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(18),
-                      child: Text(
-                        _explanation,
-                        style: TextStyle(color: scheme.onSurfaceVariant),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+                ),
+              );
+            },
           );
         },
+      ),
+    );
+  }
+
+  Widget _summary(
+    BuildContext context,
+    Telemetry? t,
+    double? value,
+    String status,
+    Color statusColor,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: metric.accent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(metric.icon, color: metric.accent),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                metric.title,
+                style: Theme.of(context).textTheme.titleLarge
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+            ),
+            if (metric == MetricType.memory &&
+                t?.memoryUsedGb != null &&
+                t?.memoryTotalGb != null)
+              Chip(
+                label: Text(
+                  '${t!.memoryUsedGb!.toStringAsFixed(1)} GB/${t.memoryTotalGb!.toStringAsFixed(1)} GB',
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Text(
+          value == null
+              ? '—'
+              : '${t!.formattedValue(metric)}${metric.isPercent ? '%' : ' ${metric.unit}'}',
+          style: Theme.of(context).textTheme.displaySmall
+              ?.copyWith(fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          status,
+          style: TextStyle(color: statusColor, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Text(
+              'Aktualisiert: ${formatTime(session.lastSampleAt)}',
+              style: TextStyle(color: scheme.onSurfaceVariant),
+            ),
+            const Spacer(),
+            IconButton.filledTonal(
+              tooltip: 'Aktivitätsprotokoll',
+              icon: const Icon(Icons.history),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => ActivityLogScreen(session: session),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _chartCard(
+    BuildContext context,
+    List<MetricSample> samples,
+    List<double> values,
+    bool wide,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Verlauf (auch vor dieser Verbindung)',
+                    style: TextStyle(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+                if (values.isNotEmpty)
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(_formatValue(values.last)),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (values.length < 2)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 36),
+                child: Text(
+                  'Noch zu wenige Messwerte (${values.length}). '
+                  'Der Verlauf füllt sich mit jeder Aktualisierung (alle 3 Sekunden).',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: scheme.onSurfaceVariant),
+                ),
+              )
+            else ...[
+              MetricChart(
+                values: values,
+                times: samples.map((s) => s.time).toList(),
+                color: metric.accent,
+                height: wide ? 420 : 230,
+                valueFormatter: _formatValue,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Rad oder Pinch zoomt · Zeigen oder Tippen zeigt Werte',
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _thresholdsCard(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Schwellenwerte',
+              style: Theme.of(context).textTheme.titleSmall
+                  ?.copyWith(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 10),
+            _thresholdRow(
+              context,
+              const Color(0xFFEF6C00),
+              'Warnung',
+              '${metric.warningThreshold.round()}${metric.unit} – ab hier erscheint ein Alarm.',
+            ),
+            const SizedBox(height: 8),
+            _thresholdRow(
+              context,
+              scheme.error,
+              'Kritisch',
+              '${metric.criticalThreshold.round()}${metric.unit} – ab hier gilt der Wert als kritisch.',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _explanationCard(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Text(
+          _explanation,
+          style: TextStyle(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
       ),
     );
   }
@@ -306,10 +385,10 @@ class MetricDetailScreen extends StatelessWidget {
             const SizedBox(height: 12),
             Text(
               hasSwap
-                  ? 'Ein Neustart des Swap verschiebt ${used.round()} MB ausgelagerte '
-                        'Daten zurück in den RAM, wodurch träge Apps wieder reaktionsfähig '
-                        'werden können. Das wirkt sich auf laufende Dienste aus.'
-                  : 'Auf diesem Pi ist kein Swap-Bereich konfiguriert (dmesg/`free`).',
+                  ? 'Ein Neustart verschiebt ${used.round()} MB ausgelagerte '
+                        'Daten zurück in den RAM. Träge Apps reagieren danach '
+                        'wieder schneller. Laufende Dienste sind kurz betroffen.'
+                  : 'Auf diesem Pi ist kein Swap-Bereich eingerichtet.',
               style: TextStyle(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 16),
