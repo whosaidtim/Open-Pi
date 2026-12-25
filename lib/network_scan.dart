@@ -32,7 +32,9 @@ const _multicastChannel = MethodChannel('de.whosaidtim.openpi/multicast');
 Future<void> _acquireMulticastLock() async {
   if (!Platform.isAndroid) return;
   try {
-    await _multicastChannel.invokeMethod<bool>('acquire');
+    await _multicastChannel
+        .invokeMethod<bool>('acquire')
+        .timeout(const Duration(seconds: 2));
   } catch (_) {
     // mDNS läuft ggf. auch ohne Lock; der Subnetz-Scan funktioniert trotzdem.
   }
@@ -56,13 +58,86 @@ class _LanInterface {
     required this.broadcastAddress,
   });
 
-  final NetworkInterface iface;
+  /// Kann null sein, wenn die Schnittstelle über den UDP-Connect-Trick
+  /// ermittelt wurde (keine Enumeration nötig – wichtig gegen ANR).
+  final NetworkInterface? iface;
   final InternetAddress address;
   final String subnetBase;
   final String broadcastAddress;
 }
 
+/// Ermittelt die primäre LAN-Schnittstelle (Default-Route) ohne
+/// Interface-Enumeration: unter Android über die WLAN-Info des
+/// Plattform-Kanals, sonst über einen kurzen TCP-Connect, dessen
+/// Quelladresse die lokale Adresse verrät. Das ist schnell und vermeidet
+/// die Enumeration, die auf manchen Android-Geräten den UI-Thread
+/// sekundenlang blockieren kann (ANR-Gefahr).
+Future<_LanInterface?> _primaryLanInterface() async {
+  InternetAddress? addr;
+  // Android: lokale WLAN-Adresse direkt per Plattform-Kanal (kein Enum).
+  if (Platform.isAndroid) {
+    try {
+      final ip = await _multicastChannel
+          .invokeMethod<String>('localIpv4')
+          .timeout(const Duration(seconds: 2));
+      if (ip != null && ip.isNotEmpty) {
+        addr = InternetAddress(ip);
+      }
+    } catch (_) {}
+  }
+  // Sonst: TCP-Connect-Trick zu einer öffentlichen Adresse. Der Socket
+  // verrät über sourceAddress seine lokale Adresse der Default-Route.
+  Socket? socket;
+  if (addr == null) {
+    try {
+      socket = await Socket.connect(
+        '8.8.8.8',
+        80,
+        timeout: const Duration(milliseconds: 1500),
+      );
+      addr = socket.address;
+    } catch (_) {
+      addr = null;
+    } finally {
+      socket?.destroy();
+    }
+  }
+  try {
+    if (addr == null) return null;
+    final parts = addr.address.split('.');
+    if (parts.length != 4 || addr.isLoopback || addr.address == '0.0.0.0') {
+      return null;
+    }
+    final a = int.tryParse(parts[0]) ?? -1;
+    final b = int.tryParse(parts[1]) ?? -1;
+    if (a == 169 && b == 254) return null;
+    final base = '${parts[0]}.${parts[1]}.${parts[2]}';
+    return _LanInterface(
+      iface: null,
+      address: addr,
+      subnetBase: base,
+      broadcastAddress: '$base.255',
+    );
+  } catch (_) {
+    return null;
+  } finally {
+    socket?.destroy();
+  }
+}
+
 Future<List<_LanInterface>> _lanInterfaces() async {
+  // Schnellweg: nur die primäre Schnittstelle (genau das Netz, in dem
+  // der Pi üblicherweise hängt). Enumeration nur als Fallback.
+  final primary = await _primaryLanInterface();
+  if (primary != null) return [primary];
+  try {
+    return await _enumerateLanInterfaces().timeout(const Duration(seconds: 3));
+  } catch (_) {
+    return const [];
+  }
+}
+
+Future<List<_LanInterface>> _enumerateLanInterfaces() async {
   final interfaces = await NetworkInterface.list(
     includeLoopback: false,
     type: InternetAddressType.IPv4,
@@ -276,7 +351,12 @@ Future<({Set<String> ips, Set<String> names})> _mdnsDiscovery(
         sockets.add(socket);
         listen(socket);
         try {
-          socket.joinMulticast(multicast, lan.iface);
+          final iface = lan.iface;
+          if (iface != null) {
+            socket.joinMulticast(multicast, iface);
+          } else {
+            socket.joinMulticast(multicast);
+          }
         } catch (_) {}
       }
     }
@@ -446,6 +526,7 @@ Future<List<DiscoveredHost>> scanNetwork({
     }
   }
 
+  onProgress?.call('Suche läuft…', 0, 0);
   await _acquireMulticastLock();
   try {
     final interfaces = await _lanInterfaces().catchError(

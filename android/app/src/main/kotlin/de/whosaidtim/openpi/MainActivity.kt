@@ -33,24 +33,53 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "acquire" -> {
-                        try {
-                            val wifi =
-                                applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
-                            if (multicastLock == null) {
-                                multicastLock =
-                                    wifi.createMulticastLock("openpi-mdns").apply {
-                                        setReferenceCounted(false)
-                                        acquire()
-                                    }
+                        // Bewusst auf Hintergrund-Thread: Das Acquirieren des
+                        // Locks kann über den Binder-Call zum WifiService auf
+                        // manchen Geräten langsam sein und darf den
+                        // Platform-Thread niemals blockieren (ANR-Gefahr).
+                        Thread {
+                            try {
+                                val wifi =
+                                    applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+                                if (multicastLock == null) {
+                                    multicastLock =
+                                        wifi.createMulticastLock("openpi-mdns").apply {
+                                            setReferenceCounted(false)
+                                            acquire()
+                                        }
+                                }
+                            } catch (e: Exception) {
+                                // ignorieren – mDNS geht ggf. auch ohne Lock
                             }
-                            result.success(true)
-                        } catch (e: Exception) {
-                            result.success(false)
-                        }
+                        }.start()
+                        result.success(true)
                     }
                     "release" -> {
                         multicastLock?.let { if (it.isHeld) it.release() }
                         result.success(true)
+                    }
+                    "localIpv4" -> {
+                        try {
+                            val wifi =
+                                applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+                            @Suppress("DEPRECATION")
+                            val ip = wifi.connectionInfo?.ipAddress ?: 0
+                            if (ip == 0) {
+                                result.success(null)
+                            } else {
+                                result.success(
+                                    String.format(
+                                        "%d.%d.%d.%d",
+                                        ip and 0xFF,
+                                        ip shr 8 and 0xFF,
+                                        ip shr 16 and 0xFF,
+                                        ip shr 24 and 0xFF
+                                    )
+                                )
+                            }
+                        } catch (e: Exception) {
+                            result.success(null)
+                        }
                     }
                     else -> result.notImplemented()
                 }
