@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -561,9 +560,9 @@ Future<Set<String>> _arpNeighborIps(Set<String> subnetBases) async {
   return result;
 }
 
-/// Führt die drei Suchphasen parallel aus. Läuft im Scan-Isolat (siehe
-/// [scanNetwork]), damit DNS, Enumeration, mDNS-Verarbeitung und hunderte
-/// Socket-Versuche niemals den UI-Thread blockieren (ANR-Schutz).
+/// Führt die drei Suchphasen parallel aus. Alle Wartezeiten sind
+/// asynchron und mit Timeouts abgesichert, sodass die Oberfläche
+/// währenddessen reaktionsfähig bleibt.
 Future<void> _scanPhases({
   required List<_LanInterface> interfaces,
   required int port,
@@ -681,7 +680,7 @@ Future<void> _scanPhases({
   }
 
   // Jede Phase hat eine harte Obergrenze, damit der Scan niemals
-  // endlos läuft (die Arbeit im Isolat wird danach ohnehin beendet).
+  // endlos läuft.
   await Future.wait([
     mdnsPhase().timeout(const Duration(seconds: 30)),
     namesPhase().timeout(const Duration(seconds: 25)),
@@ -689,61 +688,16 @@ Future<void> _scanPhases({
   ]);
 }
 
-/// Einstiegspunkt für das Hintergrund-Isolat des Scans. Alle schweren
-/// Arbeiten (Interface-Enumeration als Fallback, mDNS-Pakete, DNS-Lookups,
-/// hunderte TCP-Versuche) laufen hier – der UI-Thread bleibt frei.
-Future<void> _scanIsolateEntry(Map<String, Object?> args) async {
-  final sendPort = args['sendPort'] as SendPort;
-  final scanPort = args['scanPort'] as int;
-  try {
-    List<_LanInterface> interfaces;
-    final primaryAddress = args['primaryAddress'] as String?;
-    final primarySubnet = args['primarySubnet'] as String?;
-    if (primaryAddress != null && primarySubnet != null) {
-      interfaces = [
-        _LanInterface(
-          iface: null,
-          address: InternetAddress(primaryAddress),
-          subnetBase: primarySubnet,
-          broadcastAddress: '$primarySubnet.255',
-        ),
-      ];
-    } else {
-      interfaces = await _lanInterfaces().catchError((_) => <_LanInterface>[]);
-    }
-    await _scanPhases(
-      interfaces: interfaces,
-      port: scanPort,
-      add: (host) => sendPort.send({
-        'type': 'found',
-        'host': host.host,
-        'port': host.port,
-        'source': host.source,
-        'banner': host.banner,
-      }),
-      isCancelled: () => false,
-      onProgress: (status, scanned, total) => sendPort.send({
-        'type': 'progress',
-        'status': status,
-        'scanned': scanned,
-        'total': total,
-      }),
-    );
-    sendPort.send({'type': 'done'});
-  } catch (e) {
-    sendPort.send({'type': 'error', 'message': '$e'});
-    sendPort.send({'type': 'done'});
-  }
-}
-
 /// Sucht SSH-Server im lokalen Netz. Alle drei Wege laufen parallel:
-/// mDNS (pro Interface), bekannte `.local`-Namen und der Subnetz-Scan
-/// der eigenen /24-Netze (ohne virtuelle Adapter).
+/// mDNS, bekannte `.local`-Namen und der Subnetz-Scan des primären
+/// /24-Netzes.
 ///
-/// Der eigentliche Scan läuft in einem Hintergrund-Isolat, damit die
-/// Oberfläche während der Suche nie blockiert (kein ANR). Nur die
-/// Ermittlung der primären Schnittstelle und der Multicast-Lock laufen
-/// kurz auf dem Haupt-Isolat.
+/// Bewusst auf dem aktuellen Isolat: Alle Wartezeiten sind asynchron
+/// (Sockets, DNS, UDP) mit harten Timeouts abgesichert, sodass die
+/// Oberfläche frei bleibt; ein Hintergrund-Isolat wurde verworfen, weil
+/// es in Android-Debug-Sitzungen pausiert starten und den Scan still
+/// aufhalten kann. Die Interface-Enumeration läuft nur als Fallback,
+/// wenn keine primäre Schnittstelle ermittelt werden konnte.
 Future<List<DiscoveredHost>> scanNetwork({
   required void Function(DiscoveredHost) onFound,
   required bool Function() isCancelled,
@@ -762,82 +716,22 @@ Future<List<DiscoveredHost>> scanNetwork({
 
   onProgress?.call('Suche läuft…', 0, 0);
   await _acquireMulticastLock();
-  Isolate? isolate;
-  ReceivePort? receivePort;
-  StreamSubscription<dynamic>? sub;
-  Timer? cancelTimer;
   try {
     _LanInterface? primary;
     try {
       primary = await _primaryLanInterface();
     } catch (_) {}
-
-    receivePort = ReceivePort();
-    try {
-      isolate = await Isolate.spawn(_scanIsolateEntry, <String, Object?>{
-        'sendPort': receivePort.sendPort,
-        'scanPort': port,
-        'primaryAddress': primary?.address.address,
-        'primarySubnet': primary?.subnetBase,
-      }).timeout(const Duration(seconds: 5));
-    } catch (_) {
-      isolate = null;
-    }
-
-    if (isolate == null) {
-      // Fallback: Scan auf dem aktuellen Isolat (z. B. Spawn nicht möglich).
-      final interfaces = primary != null ? [primary] : await _lanInterfaces();
-      await _scanPhases(
-        interfaces: interfaces,
-        port: port,
-        add: add,
-        isCancelled: isCancelled,
-        onProgress: onProgress,
-      );
-    } else {
-      final done = Completer<void>();
-      sub = receivePort.listen((dynamic msg) {
-        if (msg is Map) {
-          switch (msg['type']) {
-            case 'found':
-              add(
-                DiscoveredHost(
-                  host: msg['host'] as String,
-                  port: (msg['port'] as num).toInt(),
-                  source: msg['source'] as String,
-                  banner: msg['banner'] as String?,
-                ),
-              );
-            case 'progress':
-              onProgress?.call(
-                msg['status'] as String,
-                (msg['scanned'] as num).toInt(),
-                (msg['total'] as num).toInt(),
-              );
-            case 'done':
-              if (!done.isCompleted) done.complete();
-          }
-        }
-      });
-      cancelTimer = Timer.periodic(const Duration(milliseconds: 300), (_) {
-        if (isCancelled()) {
-          isolate?.kill(priority: Isolate.immediate);
-          if (!done.isCompleted) done.complete();
-        }
-      });
-      // Globaler Watchdog: Der Scan darf niemals endlos laufen. Nach
-      // Ablauf zählt, was bis dahin gefunden wurde.
-      try {
-        await done.future.timeout(const Duration(seconds: 115));
-      } catch (_) {
-        onProgress?.call('Suchzeit abgelaufen – Übersicht wird gezeigt.', 0, 0);
-      }
-    }
+    final interfaces = primary != null
+        ? [primary]
+        : await _lanInterfaces().catchError((_) => <_LanInterface>[]);
+    await _scanPhases(
+      interfaces: interfaces,
+      port: port,
+      add: add,
+      isCancelled: isCancelled,
+      onProgress: onProgress,
+    );
   } finally {
-    cancelTimer?.cancel();
-    await sub?.cancel();
-    isolate?.kill(priority: Isolate.immediate);
-    receivePort?.close();
     await _releaseMulticastLock();
   }
 
