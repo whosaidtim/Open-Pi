@@ -670,10 +670,57 @@ Future<void> _unicastSweepPhase(
   );
 }
 
-/// TCP-Scan des eigenen /24-Netzes. Erst ein schneller Durchlauf mit
-/// kurzem Timeout (findet antwortende Geräte in wenigen Sekunden), und
-/// nur falls dabei kein SSH-Host gefunden wurde, ein gründlicher zweiter
-/// Durchlauf mit längerem Timeout für die übrigen Adressen.
+/// Paralleler Prüf-Pool mit fester Anzahl gleichzeitiger Verbindungen:
+/// Sobald eine Prüfung fertig ist (auch durch Ablehnung oder Timeout),
+/// rückt sofort der nächste Host nach. Anders als bei starren Batches
+/// warten schnelle Antworten nicht auf den langsamsten Host des Blocks.
+Future<void> _probePool(
+  List<String> hosts,
+  int port,
+  String source,
+  _ScanState state, {
+  required int concurrency,
+  required int connectTimeoutMs,
+  required bool Function() isCancelled,
+  required void Function() onHostDone,
+}) async {
+  if (hosts.isEmpty) return;
+  final hardLimit = Duration(milliseconds: connectTimeoutMs + 700);
+  var next = 0;
+
+  Future<void> slot() async {
+    while (!isCancelled()) {
+      if (next >= hosts.length) return;
+      final h = hosts[next++];
+      final result =
+          await _probeHostDetailed(
+            h,
+            port,
+            source,
+            connectTimeoutMs: connectTimeoutMs,
+            hostname: state.hostNamesByIp[h],
+          ).timeout(
+            hardLimit,
+            onTimeout: () => const _ProbeResult(_Outcome.retry, null),
+          );
+      state.outcomes[h] = result.outcome;
+      final host = result.host;
+      if (host != null) state.add(host);
+      onHostDone();
+    }
+  }
+
+  await Future.wait([
+    for (var i = 0; i < min(concurrency, hosts.length); i++) slot(),
+  ]);
+}
+
+/// TCP-Scan des eigenen /24-Netzes in zwei Richtungen: ein Arbeiterpool
+/// zählt von unten hoch (von .1 aufwärts), ein zweiter von oben runter
+/// (von .254 abwärts), bis sich beide in der Mitte treffen. Zusammen
+/// halbiert das die Suchzeit; jeder Pool hält 20 Verbindungen offen.
+/// Nur falls der schnelle Durchlauf keinen SSH-Host findet, folgt ein
+/// gründlicher zweiter Durchlauf mit längerem Timeout.
 Future<void> _tcpSweepPhase(
   List<_LanInterface> interfaces,
   _ScanState state,
@@ -682,28 +729,70 @@ Future<void> _tcpSweepPhase(
 ) async {
   if (interfaces.isEmpty) return;
   final ownIps = interfaces.map((i) => i.address.address).toSet();
-  final hosts = <String>[];
+  final upHosts = <String>[];
+  final downHosts = <String>[];
   for (final lan in interfaces) {
+    final lanHosts = <String>[];
     for (var i = 1; i <= 254; i++) {
       final ip = '${lan.subnetBase}.$i';
-      if (!ownIps.contains(ip)) hosts.add(ip);
+      if (!ownIps.contains(ip)) lanHosts.add(ip);
     }
+    // Innerhalb jedes /24: untere Hälfte aufwärts, obere Hälfte abwärts.
+    final mid = lanHosts.length ~/ 2;
+    upHosts.addAll(lanHosts.sublist(0, mid));
+    downHosts.addAll(lanHosts.sublist(mid).reversed);
   }
+  final hosts = [...upHosts, ...downHosts];
   if (hosts.isEmpty) return;
+  final total = hosts.length;
   final label = interfaces.length == 1
       ? 'Durchsuche ${interfaces.first.subnetBase}.0/24 …'
       : 'Durchsuche ${interfaces.map((i) => '${i.subnetBase}.0/24').join(', ')} …';
 
-  await _probeList(
-    hosts,
-    port,
-    'Netzwerk-Scan',
-    state,
-    concurrency: 20,
-    connectTimeoutMs: 900,
-    isCancelled: isCancelled,
-    onProgress: (done, total) => state.progress(label, done, total),
+  // Gemeinsamer Fortschritt beider Richtungen; Meldungen an die Oberfläche
+  // werden gedrosselt (max. ca. alle 150 ms), damit nicht 253 Rebuilds
+  // in wenigen Sekunden anfallen.
+  var scanned = 0;
+  final watch = Stopwatch()..start();
+  var lastReportMs = -1000;
+  void onHostDone() {
+    scanned++;
+    final now = watch.elapsedMilliseconds;
+    if (scanned == total || now - lastReportMs >= 150) {
+      lastReportMs = now;
+      state.progress(label, scanned, total);
+    }
+  }
+
+  const perDirection = 20;
+  const fastTimeoutMs = 750;
+  state.log(
+    'TCP-Scan: ${upHosts.length} aufwärts + ${downHosts.length} abwärts, '
+    'je $perDirection parallel, Timeout $fastTimeoutMs ms',
   );
+  state.progress(label, 0, total);
+  await Future.wait([
+    _probePool(
+      upHosts,
+      port,
+      'Netzwerk-Scan',
+      state,
+      concurrency: perDirection,
+      connectTimeoutMs: fastTimeoutMs,
+      isCancelled: isCancelled,
+      onHostDone: onHostDone,
+    ),
+    _probePool(
+      downHosts,
+      port,
+      'Netzwerk-Scan',
+      state,
+      concurrency: perDirection,
+      connectTimeoutMs: fastTimeoutMs,
+      isCancelled: isCancelled,
+      onHostDone: onHostDone,
+    ),
+  ]);
   if (isCancelled()) return;
   if (state.seen.isNotEmpty) return;
 
