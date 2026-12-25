@@ -56,7 +56,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
     _host = TextEditingController(text: p?.host ?? '');
     _port = TextEditingController(text: '${p?.port ?? 22}');
     _username = TextEditingController(text: p?.username ?? 'pi');
-    _passwordFocus.requestFocus();
+    // Bewusst kein automatischer Fokus: Die Tastatur soll beim Öffnen
+    // des Login-Screens nicht von allein aufgehen.
     if (p != null) {
       unawaited(_loadStoredSecret(p));
     }
@@ -251,7 +252,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
         onProgress: (status, scanned, total) {
           if (!mounted) return;
           setState(() {
-            _scanStatus = status;
+            _scanStatus = total > 0 ? '$status ($scanned/$total)' : status;
             _scanProgress = total > 0 ? scanned / total : null;
           });
         },

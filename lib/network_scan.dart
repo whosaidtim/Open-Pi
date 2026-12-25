@@ -218,12 +218,14 @@ Future<DiscoveredHost?> _probeHost(String host, int port, String source) async {
     socket = await Socket.connect(
       host,
       port,
-      timeout: const Duration(milliseconds: 900),
+      // Android/WLAN braucht für ARP + SYN oft deutlich länger als
+      // Ethernet am PC – großzügige Timeouts sind hier entscheidend.
+      timeout: const Duration(milliseconds: 2000),
     );
     var banner = '';
     try {
       final data = await socket.first.timeout(
-        const Duration(milliseconds: 1200),
+        const Duration(milliseconds: 1500),
       );
       banner = String.fromCharCodes(data).trim();
     } catch (_) {
@@ -272,7 +274,7 @@ Future<List<DiscoveredHost>> _probeHosts(
   // Klein halten: Viele gleichzeitige Connects werden von Routern/Stacks
   // und SSH-Servern (MaxStartups) verworfen – der Scan würde sonst
   // selbst vorhandene Pis übersehen.
-  const batchSize = 16;
+  const batchSize = 10;
   var scanned = 0;
   for (var start = 0; start < hostList.length; start += batchSize) {
     if (isCancelled()) break;
@@ -508,6 +510,36 @@ int _compareHosts(String a, String b) {
   return (ka != 0 && kb != 0) ? ka.compareTo(kb) : a.compareTo(b);
 }
 
+/// Liest die ARP-Nachbartabelle (`/proc/net/arp`), falls lesbar. Die
+/// darin gelisteten Hosts sind im lokalen Netz tatsächlich aktiv – der
+/// Pi ist darunter meist schon nach kurzem Handy-Betrieb zu finden,
+/// lange bevor der komplette /24-Scan bis zu ihm vorgedrungen ist.
+Future<Set<String>> _arpNeighborIps(Set<String> subnetBases) async {
+  final result = <String>{};
+  if (subnetBases.isEmpty) return result;
+  try {
+    final file = File('/proc/net/arp');
+    if (!await file.exists()) return result;
+    final lines = await file.readAsLines().timeout(const Duration(seconds: 2));
+    for (final line in lines.skip(1)) {
+      final parts = line
+          .trim()
+          .split(RegExp(r'\s+'))
+          .where((p) => p.isNotEmpty)
+          .toList();
+      if (parts.length < 6) continue;
+      final ip = parts[0];
+      final flags = parts[2];
+      if (flags == '0x0') continue;
+      final ipParts = ip.split('.');
+      if (ipParts.length != 4) continue;
+      final base = '${ipParts[0]}.${ipParts[1]}.${ipParts[2]}';
+      if (subnetBases.contains(base)) result.add(ip);
+    }
+  } catch (_) {}
+  return result;
+}
+
 /// Führt die drei Suchphasen parallel aus. Läuft im Scan-Isolat (siehe
 /// [scanNetwork]), damit DNS, Enumeration, mDNS-Verarbeitung und hunderte
 /// Socket-Versuche niemals den UI-Thread blockieren (ANR-Schutz).
@@ -590,6 +622,22 @@ Future<void> _scanPhases({
         hostsPerSubnet[lan.subnetBase] = hosts;
         total += hosts.length;
       }
+      if (interfaces.isNotEmpty) {
+        onProgress?.call(
+          'Durchsuche ${interfaces.first.subnetBase}.0/24 …',
+          0,
+          total,
+        );
+      }
+      // Zuerst die Hosts aus der ARP-Tabelle prüfen – der Pi ist dort
+      // meist schon gelistet und wird nicht erst nach Dutzenden toten
+      // Adressen erreicht.
+      final arpIps = await _arpNeighborIps(
+        interfaces.map((i) => i.subnetBase).toSet(),
+      );
+      if (arpIps.isNotEmpty && !isCancelled()) {
+        await _probeHosts(arpIps, port, 'ARP-Cache', add, isCancelled);
+      }
       var scannedBefore = 0;
       for (final lan in interfaces) {
         if (isCancelled()) break;
@@ -616,7 +664,7 @@ Future<void> _scanPhases({
   await Future.wait([
     mdnsPhase().timeout(const Duration(seconds: 30)),
     namesPhase().timeout(const Duration(seconds: 25)),
-    subnetPhase().timeout(const Duration(seconds: 75)),
+    subnetPhase().timeout(const Duration(seconds: 110)),
   ]);
 }
 
@@ -759,7 +807,7 @@ Future<List<DiscoveredHost>> scanNetwork({
       // Globaler Watchdog: Der Scan darf niemals endlos laufen. Nach
       // Ablauf zählt, was bis dahin gefunden wurde.
       try {
-        await done.future.timeout(const Duration(seconds: 80));
+        await done.future.timeout(const Duration(seconds: 115));
       } catch (_) {
         onProgress?.call('Suchzeit abgelaufen – Übersicht wird gezeigt.', 0, 0);
       }
