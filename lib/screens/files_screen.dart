@@ -544,7 +544,7 @@ class _FilesScreenState extends State<FilesScreen> {
             ),
             const SizedBox(height: 14),
             Text(
-              'Übertragung per SSH (SFTP/SCP) · ${visible.length} Einträge',
+              'SFTP · ${visible.length} Einträge',
               style: TextStyle(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 10),

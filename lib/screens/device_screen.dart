@@ -4,6 +4,7 @@ import '../models.dart';
 import '../pi_session.dart';
 import '../widgets/camera_preview.dart';
 import '../widgets/formatting.dart';
+import '../widgets/sysstat_hint.dart';
 import '../widgets/throttle_card.dart';
 import 'activity_log_screen.dart';
 import 'metric_detail_screen.dart';
@@ -76,6 +77,7 @@ class DeviceScreen extends StatelessWidget {
               children: [
                 _deviceHeader(context, profile, t),
                 const SizedBox(height: 16),
+                SysstatHintCard(session: session),
                 if (profile.cameraSource != CameraSource.none) ...[
                   CameraPreview(session: session),
                   const SizedBox(height: 16),

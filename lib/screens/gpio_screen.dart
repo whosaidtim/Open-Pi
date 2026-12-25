@@ -70,9 +70,8 @@ class GpioScreen extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 6),
                                 Text(
-                                  'Prüfe zuerst den aktuellen Zustand und wähle dann '
-                                  'den genauen Zustand, in den der Pin wechseln soll. '
-                                  'Es wird „pinctrl“ auf dem Pi ausgeführt.',
+                                  'Wähle den neuen Zustand des Pins. '
+                                  'Ausgeführt wird „pinctrl“ auf dem Pi.',
                                   style: TextStyle(
                                     color: scheme.onSurfaceVariant,
                                   ),
@@ -88,9 +87,9 @@ class GpioScreen extends StatelessWidget {
                               builder: (context) => AlertDialog(
                                 title: const Text('Hinweis'),
                                 content: const Text(
-                                  'GPIO-Pins sind nicht gegen Fehlbeschaltung geschützt. '
-                                  'Schalten nur mit geeigneter Beschaltung (Widerstände, '
-                                  'Pegelwandler) und niemals 5-V-Signale an 3,3-V-Pins legen.',
+                                  'GPIO-Pins sind nicht geschützt. Nur mit '
+                                  'passender Beschaltung schalten und nie 5 V '
+                                  'an 3,3-V-Pins legen.',
                                 ),
                                 actions: [
                                   TextButton(
@@ -236,10 +235,9 @@ class GpioScreen extends StatelessWidget {
                   const SizedBox(height: 14),
                   Text(
                     selected == PinState.input
-                        ? 'Der Pin wird hochohmiger Eingang (pinctrl set ${pin.bcm} ip).'
-                        : 'Der Pin wird Ausgang: '
-                              '${selected == PinState.high ? '3,3 V (HIGH)' : '0 V (LOW)'} '
-                              '(pinctrl set ${pin.bcm} op ${selected == PinState.high ? 'dh' : 'dl'}).',
+                        ? 'Eingang: pinctrl set ${pin.bcm} ip'
+                        : 'Ausgang: ${selected == PinState.high ? '3,3 V (HIGH)' : '0 V (LOW)'}'
+                              ' · pinctrl set ${pin.bcm} op ${selected == PinState.high ? 'dh' : 'dl'}',
                     style: TextStyle(color: scheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 20),

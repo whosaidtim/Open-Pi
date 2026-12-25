@@ -74,9 +74,8 @@ class _AlertsScreenState extends State<AlertsScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Alarme entstehen, wenn CPU-Last, Speicher oder Temperatur '
-                  'einen Grenzwert überschreiten. Zusätzlich kann eine '
-                  'lokale Benachrichtigung erscheinen.',
+                  'Bei zu hoher CPU-Last, knappem Speicher oder Hitze. '
+                  'Optional als Benachrichtigung.',
                   style: TextStyle(color: scheme.onSurfaceVariant),
                 ),
                 const SizedBox(height: 16),

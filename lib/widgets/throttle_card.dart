@@ -30,7 +30,7 @@ class ThrottleCard extends StatelessWidget {
             Icons.help_outline,
             scheme.onSurfaceVariant,
             'Drosselung nicht ermittelbar',
-            'vcgencmd liefert auf diesem Pi keine Werte.',
+            'Keine Werte von vcgencmd.',
           )
         : status.activeNow
         ? (
@@ -50,7 +50,7 @@ class ThrottleCard extends StatelessWidget {
             Icons.check_circle_outline,
             const Color(0xFF2E7D32),
             'Keine Drosselung erkannt',
-            'Weder aktuell noch seit Systemstart meldet der Pi eine Drosselung.',
+            'Aktuell und seit Systemstart unauffällig.',
           );
 
     final clockLabel = [
@@ -124,7 +124,7 @@ class ThrottleCard extends StatelessWidget {
             const SizedBox(height: 12),
             Text(
               latest == null
-                  ? 'Keine Drosselungs-Ereignisse im Systemprotokoll (journalctl) seit Systemstart gefunden.'
+                  ? 'Keine Drosselung im Journal (journalctl) seit Systemstart.'
                   : 'Letztes Ereignis: ${latest.reason}'
                         '${latest.time != null ? ' · ${formatDateTime(latest.time)}' : ''}',
               style: TextStyle(color: scheme.onSurfaceVariant),

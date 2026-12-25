@@ -47,6 +47,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.dispose();
   }
 
+  void _showInfo(BuildContext context, String title, String body) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.info_outline),
+        title: Text(title),
+        content: SingleChildScrollView(child: Text(body)),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -65,21 +82,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _sectionTitle(context, 'Darstellung'),
                   Card(
                     child: Padding(
-                      padding: const EdgeInsets.all(18),
+                      padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          const Text(
-                            'Design',
-                            style: TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Material You passt sich an dein System an oder '
-                            'bleibt fest auf Hell/Dunkel.',
-                            style: TextStyle(color: scheme.onSurfaceVariant),
-                          ),
-                          const SizedBox(height: 14),
                           SegmentedButton<ThemeMode>(
                             segments: const [
                               ButtonSegment(
@@ -102,18 +108,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             onSelectionChanged: (s) =>
                                 widget.onThemeModeChanged(s.first),
                           ),
-                          const SizedBox(height: 22),
-                          const Text(
-                            'Akzentfarbe (Material You Seed)',
-                            style: TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 18),
                           Text(
-                            'Alle tonalen Farben der Oberfläche werden aus '
-                            'diesem Startwert abgeleitet.',
-                            style: TextStyle(color: scheme.onSurfaceVariant),
+                            'Akzentfarbe',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurfaceVariant,
+                            ),
                           ),
-                          const SizedBox(height: 14),
+                          const SizedBox(height: 12),
                           Wrap(
                             spacing: 12,
                             runSpacing: 12,
@@ -156,9 +159,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       padding: const EdgeInsets.all(18),
                       child: currentProfile == null
                           ? Text(
-                              'Aktuell ist kein Pi verbunden. Verbinde dich '
-                              'über den Startbildschirm (Netzwerkscan oder '
-                              'manuelle SSH-Eingabe).',
+                              'Kein Pi verbunden.',
                               style: TextStyle(color: scheme.onSurfaceVariant),
                             )
                           : Column(
@@ -186,7 +187,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   ),
                                   subtitle: Text(currentProfile.subtitle),
                                 ),
-                                const SizedBox(height: 14),
+                                const SizedBox(height: 8),
                                 OutlinedButton.icon(
                                   onPressed: () async {
                                     final ok = await showDialog<bool>(
@@ -196,9 +197,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           'Verbindung trennen?',
                                         ),
                                         content: Text(
-                                          'Die SSH-Verbindung zu ${currentProfile.displayName} '
-                                          'wird beendet. Ein laufender Kamera-Stream '
-                                          'auf dem Pi wird gestoppt.',
+                                          'Verbindung zu ${currentProfile.displayName} '
+                                          'trennen? Ein laufender Stream wird gestoppt.',
                                         ),
                                         actions: [
                                           TextButton(
@@ -223,7 +223,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   icon: const Icon(Icons.link_off),
                                   label: const Text('Verbindung trennen'),
                                 ),
-                                const SizedBox(height: 8),
+                                const SizedBox(height: 4),
                                 TextButton.icon(
                                   onPressed: () async {
                                     final messenger = ScaffoldMessenger.of(
@@ -235,15 +235,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     messenger.showSnackBar(
                                       const SnackBar(
                                         content: Text(
-                                          'Gespeicherte Zugangsdaten für dieses Gerät wurden gelöscht.',
+                                          'Gespeicherte Zugangsdaten gelöscht.',
                                         ),
                                       ),
                                     );
                                   },
                                   icon: const Icon(Icons.key_off_outlined),
-                                  label: const Text(
-                                    'Gespeicherte Zugangsdaten löschen',
-                                  ),
+                                  label: const Text('Zugangsdaten löschen'),
                                 ),
                               ],
                             ),
@@ -258,19 +256,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            const Text(
-                              'Kameraquelle',
-                              style: TextStyle(fontWeight: FontWeight.w600),
+                            Row(
+                              children: [
+                                const Expanded(
+                                  child: Text(
+                                    'Kameraquelle',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Kamera-Hinweis',
+                                  visualDensity: VisualDensity.compact,
+                                  iconSize: 20,
+                                  color: scheme.onSurfaceVariant,
+                                  icon: const Icon(Icons.info_outline),
+                                  onPressed: () => _showInfo(
+                                    context,
+                                    'Kamera',
+                                    'CSI: rpicam-vid auf dem Pi.\n'
+                                        'USB: ffmpeg (V4L2).\n\n'
+                                        'Der Stream läuft nur auf dem Pi '
+                                        'und kommt per SSH-Tunnel.',
+                                  ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(height: 6),
-                            Text(
-                              'CSI-Kameramodul: „rpicam-vid“ auf dem Pi. '
-                              'USB-Webcam: „ffmpeg“ über V4L2. Der Stream '
-                              'läuft nur auf dem Pi und erreicht die App '
-                              'über einen SSH-Tunnel.',
-                              style: TextStyle(color: scheme.onSurfaceVariant),
-                            ),
-                            const SizedBox(height: 14),
+                            const SizedBox(height: 8),
                             SegmentedButton<CameraSource>(
                               segments: [
                                 for (final s in CameraSource.values)
@@ -319,15 +332,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 if (context.mounted) {
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     const SnackBar(
-                                      content: Text(
-                                        'Kamera-Einstellung gespeichert.',
-                                      ),
+                                      content: Text('Kamera gespeichert.'),
                                     ),
                                   );
                                 }
                               },
                               icon: const Icon(Icons.save_outlined),
-                              label: const Text('Kamera-Einstellung speichern'),
+                              label: const Text('Speichern'),
                             ),
                           ],
                         ),
@@ -335,21 +346,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ],
                   const SizedBox(height: 20),
-                  _sectionTitle(context, 'Über Open Pi'),
+                  _sectionTitle(context, 'Über'),
                   Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(18),
-                      child: Text(
-                        'Open Pi verbindet sich ausschließlich per SSH mit '
-                        'deinem Raspberry Pi und liest dort echte Systemdaten '
-                        '(Telemetrie, systemd, Docker, Cron, Prozesse, GPIO, '
-                        'Dateien per SFTP). Passwörter und private Schlüssel '
-                        'werden nicht gespeichert; nur Verbindungsprofile '
-                        'und vertraute Host-Key-Fingerprint werden lokal '
-                        'auf diesem Gerät abgelegt. Zugangsdaten werden nur gespeichert, wenn du die Checkbox im Login-Screen aktivierst – verschlüsselt im Gerätespeicher. Benachrichtigungen bei '
-                        'Grenzwertüberschreitung werden lokal auf dem Gerät '
-                        'erzeugt, solange die App verbunden ist.',
-                        style: TextStyle(color: scheme.onSurfaceVariant),
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.fromLTRB(18, 6, 10, 6),
+                      leading: Image.asset(
+                        'assets/logo.png',
+                        width: 34,
+                        height: 34,
+                      ),
+                      title: const Text(
+                        'Open Pi 1.1',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text('Direkt per SSH. Keine Cloud.'),
+                      trailing: IconButton(
+                        tooltip: 'Mehr zu Open Pi',
+                        icon: const Icon(Icons.info_outline),
+                        color: scheme.onSurfaceVariant,
+                        onPressed: () => _showInfo(
+                          context,
+                          'Über Open Pi',
+                          'Profile und bekannte Host-Keys bleiben auf '
+                              'diesem Gerät.\n\n'
+                              'Zugangsdaten werden nur auf Wunsch gespeichert '
+                              '– verschlüsselt im Gerätespeicher.\n\n'
+                              'Benachrichtigungen entstehen lokal, solange '
+                              'die App verbunden ist.',
+                        ),
                       ),
                     ),
                   ),

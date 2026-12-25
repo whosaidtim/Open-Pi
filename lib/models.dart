@@ -9,9 +9,9 @@ extension MetricTypeX on MetricType {
     MetricType.cpuLoad => 'CPU-Last',
     MetricType.temperature => 'Temperatur',
     MetricType.memory => 'Speicher',
-    MetricType.disk => 'Festplattennutzung',
+    MetricType.disk => 'Datenträger',
     MetricType.network => 'Netzwerk',
-    MetricType.power => 'Leistungsaufnahme',
+    MetricType.power => 'Leistung',
   };
 
   IconData get icon => switch (this) {

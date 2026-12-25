@@ -500,16 +500,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
                                 tooltip: 'Wie funktioniert die Suche?',
                                 title: 'Netzwerksuche',
                                 body:
-                                    'Open Pi sucht im lokalen Netz per mDNS '
-                                    '(Bonjour/Avahi), über bekannte '
-                                    '„.local“-Namen und per SSH-Port-Scan '
-                                    'der eigenen Subnetze. Gespeicherte '
-                                    'Geräte werden zuerst geprüft.\n\n'
-                                    'Tippe einen Treffer an, um ihn zu '
-                                    'übernehmen. Ohne Anmeldung sind nur '
-                                    'SSH-Banner, Hostname und offener Port '
-                                    'erkennbar – das Pi-Modell erscheint '
-                                    'nach dem ersten Login.',
+                                    'Sucht per mDNS, über „.local“-Namen '
+                                    'und per Port-Scan der eigenen Subnetze. '
+                                    'Bekannte Geräte kommen zuerst dran.\n\n'
+                                    'Ohne Login sind nur SSH-Banner, '
+                                    'Hostname und Port sichtbar. Das '
+                                    'Pi-Modell erscheint nach dem ersten Login.',
                               ),
                               const Spacer(),
                               if (_scanning)
@@ -573,15 +569,11 @@ class _ConnectScreenState extends State<ConnectScreen> {
                                   tooltip: 'Hinweise zu SSH und Zugangsdaten',
                                   title: 'Manuell verbinden',
                                   body:
-                                      'Auf Raspberry Pi OS ist SSH über '
-                                      '„sudo systemctl enable --now ssh“ '
-                                      'oder raspi-config erreichbar.\n\n'
-                                      'Zugangsdaten werden nur gespeichert, '
-                                      'wenn die Checkbox aktiviert ist – und '
-                                      'erst nach erfolgreicher Verbindung. '
-                                      'Sie liegen verschlüsselt im '
-                                      'Gerätespeicher (Android-Keystore bzw. '
-                                      'Windows-DPAPI).',
+                                      'SSH auf dem Pi aktivieren:\n'
+                                      'sudo systemctl enable --now ssh\n\n'
+                                      'Zugangsdaten werden nur mit Häkchen '
+                                      'gespeichert – verschlüsselt auf diesem '
+                                      'Gerät und erst nach erfolgreichem Login.',
                                 ),
                               ],
                             ),
@@ -742,15 +734,13 @@ class _ConnectScreenState extends State<ConnectScreen> {
                                 tooltip: 'Was wird gespeichert?',
                                 title: 'Zugangsdaten speichern',
                                 body:
-                                    'Passwort bzw. privater Schlüssel werden '
-                                    'ausschließlich auf diesem Gerät und nur '
-                                    'nach erfolgreicher Verbindung '
-                                    'verschlüsselt abgelegt (Android-Keystore '
-                                    'bzw. Windows-DPAPI).\n\n'
-                                    'Ohne Häkchen werden vorhandene '
-                                    'gespeicherte Daten gelöscht. Löschen '
-                                    'kannst du sie auch jederzeit in den '
-                                    'Einstellungen.',
+                                    'Passwort oder Schlüssel landen nur nach '
+                                    'erfolgreichem Login verschlüsselt auf '
+                                    'diesem Gerät (Android-Keystore bzw. '
+                                    'Windows-DPAPI).\n\n'
+                                    'Ohne Häkchen werden gespeicherte Daten '
+                                    'gelöscht – auch in den Einstellungen '
+                                    'möglich.',
                               ),
                             ),
                             if (_loadedSecretProfileId != null)

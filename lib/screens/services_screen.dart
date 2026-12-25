@@ -167,8 +167,8 @@ class _ServicesScreenState extends State<ServicesScreen> {
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: Text(
-            'Keine bekannten systemd-Dienste gefunden. '
-            'Auf dem Pi werden u. a. SSH, Docker, Samba und Avahi erkannt.',
+            'Keine bekannten Dienste gefunden. Gesucht wird nach SSH, '
+            'Docker, Samba und Avahi.',
             style: TextStyle(color: scheme.onSurfaceVariant),
           ),
         ),
@@ -276,9 +276,8 @@ class _ServicesScreenState extends State<ServicesScreen> {
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  'Docker ist auf diesem Pi nicht erreichbar. '
-                  'Prüfe, ob der Dienst läuft und der Benutzer der Gruppe '
-                  '„docker“ angehört (sonst wird sudo verwendet).',
+                  'Docker ist nicht erreichbar. Läuft der Dienst und ist '
+                  'der Benutzer in der Gruppe „docker“?',
                   style: TextStyle(color: scheme.onSurfaceVariant),
                 ),
               ),

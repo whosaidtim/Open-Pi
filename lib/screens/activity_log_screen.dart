@@ -5,6 +5,7 @@ import '../models.dart';
 import '../pi_session.dart';
 import '../widgets/formatting.dart';
 import '../widgets/metric_chart.dart';
+import '../widgets/sysstat_hint.dart';
 
 /// Aktivitätsprotokoll: Verlauf der in dieser Sitzung (und an früheren
 /// Tagen über die lokal gespeicherte Historie) gemessenen Werte.
@@ -153,16 +154,16 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
                     onSelectionChanged: (s) =>
                         setState(() => _compare = s.first),
                   ),
+                  const SizedBox(height: 12),
+                  SysstatHintCard(session: session),
                   if (_compare) ...[
-                    const SizedBox(height: 12),
                     if (days.isEmpty)
                       const Card(
                         child: Padding(
                           padding: EdgeInsets.all(18),
                           child: Text(
-                            'Noch keine gespeicherten Tagesdaten. Die App speichert '
-                            'Messwerte lokal pro Tag – nach dem ersten Verbindungstag '
-                            'lassen sich Tage hier vergleichen.',
+                            'Noch keine Tagesdaten. Die App speichert '
+                            'Messwerte lokal pro Tag.',
                           ),
                         ),
                       )
@@ -236,12 +237,13 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
         children: [
           Row(
             children: [
-              Text(
-                'Systemprotokolle seit Systemstart',
-                style: Theme.of(context).textTheme.titleMedium
-                    ?.copyWith(fontWeight: FontWeight.bold),
+              Expanded(
+                child: Text(
+                  'Systemprotokoll seit Start',
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.bold),
+                ),
               ),
-              const Spacer(),
               IconButton.filledTonal(
                 tooltip: 'Erneut aus journalctl laden',
                 icon: const Icon(Icons.refresh),
@@ -250,9 +252,8 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
             ],
           ),
           Text(
-            'Drosselung, Unterspannung, Temperaturlimit und OOM-Ereignisse '
-            'werden direkt aus dem Journal des Pi gelesen – auch von vor '
-            'dieser App-Sitzung.',
+            'Drosselung, Unterspannung, Temperatur und OOM aus dem '
+            'Journal des Pi – auch von vor dieser Sitzung.',
             style: TextStyle(color: scheme.onSurfaceVariant),
           ),
           const SizedBox(height: 12),
@@ -261,8 +262,8 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
               child: Padding(
                 padding: const EdgeInsets.all(18),
                 child: Text(
-                  'Keine passenden Ereignisse im Systemprotokoll gefunden. '
-                  'Mit dem Aktualisieren-Button kann der Abruf wiederholt werden.',
+                  'Keine passenden Einträge gefunden. Oben rechts lässt '
+                  'sich der Abruf wiederholen.',
                   style: TextStyle(color: scheme.onSurfaceVariant),
                 ),
               ),

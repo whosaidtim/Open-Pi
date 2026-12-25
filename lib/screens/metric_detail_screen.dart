@@ -19,23 +19,23 @@ class MetricDetailScreen extends StatelessWidget {
 
   String get _explanation => switch (metric) {
     MetricType.cpuLoad =>
-      'Die CPU-Last zeigt an, wie stark die Prozessoren des Pi ausgelastet sind. '
-          'Dauerhaft hohe Werte deuten auf rechenintensive Prozesse oder Engpässe hin.',
+      'Zeigt, wie stark die CPU des Pi gerade arbeitet. Dauerhaft hohe '
+          'Werte deuten auf intensive Prozesse hin.',
     MetricType.temperature =>
-      'Die SoC-Temperatur des Raspberry Pi. Ab etwa 80 °C beginnt der Pi, die '
-          'Taktfrequenz zu drosseln (Throttling), um Schäden zu vermeiden.',
+      'Temperatur des Pi. Ab etwa 80 °C drosselt er den Takt, um Schäden '
+          'zu vermeiden.',
     MetricType.memory =>
-      'Der belegte Anteil des Arbeitsspeichers. Linux nutzt freien RAM als Cache – '
-          'entscheidend ist, ob Speicher knapp wird und ausgelagert werden muss (Swap).',
+      'Belegter Arbeitsspeicher. Linux nutzt freien RAM als Cache – knapp '
+          'wird es erst, wenn ausgelagert wird (Swap).',
     MetricType.disk =>
-      'Die Auslastung der Systempartition auf der SD-Karte/SSD. Bei über 90 % '
-          'sollten alte Logs, Caches oder ungenutzte Daten entfernt werden.',
+      'Belegung der Systempartition. Über 90 % solltest du aufräumen – '
+          'alte Logs, Caches oder ungenutzte Daten löschen.',
     MetricType.network =>
-      'Der gerade gemessene Datenstrom (Download) über die Netzwerkschnittstelle '
-          'des Pi, ermittelt aus den Kernel-Zählern zwischen zwei Messungen.',
+      'Aktueller Download über das Netzwerk des Pi, berechnet aus den '
+          'Kernel-Zählern zwischen zwei Messungen.',
     MetricType.power =>
-      'Die Leistungsaufnahme wird nicht von jedem Pi-Modell gemeldet. '
-          'Steht hier „Nicht verfügbar“, liefert der Pi keinen Sensorwert.',
+      'Leistungsaufnahme. Nicht jedes Pi-Modell liefert diesen Wert – '
+          'sonst steht hier „Nicht verfügbar“.',
   };
 
   @override

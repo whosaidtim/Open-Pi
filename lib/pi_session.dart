@@ -111,6 +111,22 @@ class PiSession extends ChangeNotifier {
   List<ServiceItem> services = [];
   List<DockerContainer> containers = [];
   bool? dockerAvailable;
+
+  /// sysstat (7-Tage-Verlauf): null = noch nicht geprüft, false = fehlt.
+  bool? sysstatInstalled;
+  bool _sysstatInstalling = false;
+  bool _aptAvailable = false;
+  bool _sudoNoPass = false;
+
+  bool get sysstatInstalling => _sysstatInstalling;
+
+  /// Automatische Installation ist möglich, wenn apt vorhanden ist und
+  /// wir entweder passwortlos sudo nutzen können oder das SSH-Passwort
+  /// für `sudo -S` kennen.
+  bool get canInstallSysstat =>
+      sysstatInstalled == false &&
+      _aptAvailable &&
+      (_sudoNoPass || (_activeSecret?.hasSudoPassword ?? false));
   List<GpioPin> pins = _buildPinHeader();
   String? homeDirectory;
   bool servicesLoaded = false;
@@ -329,6 +345,7 @@ class PiSession extends ChangeNotifier {
       await pollNow();
       unawaited(loadSystemEvents());
       unawaited(loadHistoricalMetrics());
+      unawaited(_checkSysstat());
       unawaited(refreshServices());
       unawaited(refreshContainers());
       unawaited(refreshGpio());
@@ -414,6 +431,10 @@ class PiSession extends ChangeNotifier {
     services = [];
     containers = [];
     dockerAvailable = null;
+    sysstatInstalled = null;
+    _sysstatInstalling = false;
+    _aptAvailable = false;
+    _sudoNoPass = false;
     servicesLoaded = false;
     containersLoaded = false;
     _lastNetCounter = null;
@@ -478,18 +499,117 @@ class PiSession extends ChangeNotifier {
 
   /// Führt einen Befehl ggf. mit sudo aus: erst `sudo -n` (passwortlos),
   /// sonst mit dem hinterlegten SSH-Passwort über stdin (`sudo -S`).
-  Future<SSHRunResult> _runPrivileged(String command) async {
-    final plain = await _runCaptured('sudo -n $command 2>/dev/null');
+  Future<SSHRunResult> _runPrivileged(
+    String command, {
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    final plain = await _runCaptured(
+      'sudo -n $command 2>/dev/null',
+      timeout: timeout,
+    );
     if (plain.exitCode == 0) return plain;
     final secret = _activeSecret;
     if (secret != null && secret.hasSudoPassword) {
       final result = await _runCaptured(
         'sudo -S sh -c ${_shellQuote(command)}',
         stdinText: '${secret.password}\n',
+        timeout: timeout,
       );
       return result;
     }
     return plain;
+  }
+
+  // ---------- sysstat (7-Tage-Verlauf) ----------
+
+  /// Prüft, ob `sar` (sysstat) installiert ist und ob eine Installation
+  /// per apt möglich wäre. Läuft nach jedem Verbinden automatisch.
+  Future<void> _checkSysstat() async {
+    if (!isConnected) return;
+    try {
+      final result = await _runCaptured(
+        'if command -v sar >/dev/null 2>&1; then echo "have-sar"; fi; '
+        'if command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1; '
+        'then echo "have-apt"; fi; '
+        'if sudo -n true >/dev/null 2>&1; then echo "sudo-nopass"; fi',
+      );
+      final lines = utf8
+          .decode(result.stdout)
+          .split('\n')
+          .map((e) => e.trim())
+          .toSet();
+      if (!isConnected) return;
+      sysstatInstalled = lines.contains('have-sar');
+      _aptAvailable = lines.contains('have-apt');
+      _sudoNoPass = lines.contains('sudo-nopass');
+      if (!_disposed) notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Installiert sysstat per apt (nur mit passenden Rechten) und lädt
+  /// anschließend die Historie neu.
+  Future<void> installSysstat() async {
+    if (!isConnected) throw PiConnectionException('Nicht verbunden.');
+    if (_sysstatInstalling) return;
+    if (sysstatInstalled == true) return;
+    if (!_aptAvailable) {
+      throw PiCommandException(
+        'Automatisch geht es nur mit apt. Bitte sysstat auf dem Pi von Hand installieren.',
+      );
+    }
+    _sysstatInstalling = true;
+    notifyListeners();
+    try {
+      final result = await _runPrivileged(
+        'env DEBIAN_FRONTEND=noninteractive apt-get install -y '
+        '-o Dpkg::Options::=--force-confdef '
+        '-o Dpkg::Options::=--force-confold sysstat',
+        timeout: const Duration(seconds: 180),
+      );
+      if (result.exitCode != 0) {
+        final err = _cleanPackageOutput(
+          utf8.decode(result.stdout) + utf8.decode(result.stderr),
+        );
+        throw PiCommandException(
+          err.isEmpty
+              ? 'Installation fehlgeschlagen. Fehlen sudo-Rechte?'
+              : 'Installation fehlgeschlagen: $err',
+        );
+      }
+      // Dienst gleich aktivieren; wenn das scheitert, ist sysstat trotzdem da.
+      try {
+        await _runPrivileged(
+          'systemctl enable --now sysstat',
+          timeout: const Duration(seconds: 15),
+        );
+      } catch (_) {}
+      await _checkSysstat();
+      unawaited(loadHistoricalMetrics());
+    } finally {
+      _sysstatInstalling = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// Filtert Paketverwaltungs-Rauschen und sudo-Passwortzeilen aus der
+  /// Fehlermeldung, damit in der App nur die brauchbare Zeile steht.
+  String _cleanPackageOutput(String raw) {
+    final lines = raw
+        .split('\n')
+        .map((l) => l.trim())
+        .where(
+          (l) =>
+              l.isNotEmpty &&
+              !l.startsWith('[sudo]') &&
+              !l.startsWith('Reading package') &&
+              !l.startsWith('Building dependency') &&
+              !l.startsWith('Reading state'),
+        )
+        .toList();
+    final tail = lines.length > 3 ? lines.sublist(lines.length - 3) : lines;
+    var text = tail.join(' ');
+    if (text.length > 220) text = '${text.substring(0, 220)}…';
+    return text;
   }
 
   static String _shellQuote(String value) =>
