@@ -36,26 +36,27 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "acquire" -> {
-                        // Bewusst auf Hintergrund-Thread: Das Acquirieren des
-                        // Locks kann über den Binder-Call zum WifiService auf
-                        // manchen Geräten langsam sein und darf den
-                        // Platform-Thread niemals blockieren (ANR-Gefahr).
+                        // Auf Hintergrund-Thread erwerben (Binder-Call kann
+                        // langsam sein, darf den Platform-Thread nicht
+                        // blockieren) und erst nach erfolgreichem Erwerb
+                        // antworten – so läuft der mDNS-Scan sicher mit
+                        // aktivem Lock.
                         Thread {
+                            var ok = false
                             try {
                                 val wifi =
                                     applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
-                                if (multicastLock == null) {
-                                    multicastLock =
-                                        wifi.createMulticastLock("openpi-mdns").apply {
-                                            setReferenceCounted(false)
-                                            acquire()
-                                        }
-                                }
+                                val lock =
+                                    multicastLock ?: wifi.createMulticastLock("openpi-mdns").apply {
+                                        setReferenceCounted(false)
+                                    }.also { multicastLock = it }
+                                if (!lock.isHeld) lock.acquire()
+                                ok = lock.isHeld
                             } catch (e: Exception) {
-                                // ignorieren – mDNS geht ggf. auch ohne Lock
+                                ok = false
                             }
+                            runOnUiThread { result.success(ok) }
                         }.start()
-                        result.success(true)
                     }
                     "release" -> {
                         multicastLock?.let { if (it.isHeld) it.release() }
@@ -66,32 +67,7 @@ class MainActivity : FlutterActivity() {
                         // hängt) statt der allgemeinen Default-Route, die
                         // z. B. über Mobilfunk laufen kann. Kein
                         // Interface-Enum nötig und keine Location-Rechte.
-                        try {
-                            val cm =
-                                getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
-                            val preferred = cm.allNetworks.filter { network ->
-                                val caps = cm.getNetworkCapabilities(network)
-                                caps != null &&
-                                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) &&
-                                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                            }
-                            val candidates =
-                                preferred.ifEmpty { listOfNotNull(cm.activeNetwork) }
-                            val ip = candidates.firstNotNullOfOrNull { network ->
-                                cm.getLinkProperties(network)
-                                    ?.linkAddresses
-                                    ?.firstOrNull {
-                                        it.address is Inet4Address &&
-                                            !it.address.isLoopbackAddress
-                                    }
-                                    ?.address
-                                    ?.hostAddress
-                            }
-                            result.success(ip)
-                        } catch (e: Exception) {
-                            result.success(null)
-                        }
+                        result.success(localIpv4())
                     }
                     else -> result.notImplemented()
                 }
@@ -199,6 +175,40 @@ class MainActivity : FlutterActivity() {
             GCMParameterSpec(128, iv)
         )
         return String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+    }
+
+    private fun localIpv4(): String? {
+        try {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+
+            fun ipv4Of(network: android.net.Network): String? {
+                val props = cm.getLinkProperties(network) ?: return null
+                for (link in props.linkAddresses) {
+                    val addr = link.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        return addr.hostAddress
+                    }
+                }
+                return null
+            }
+
+            val networks = cm.allNetworks ?: emptyArray()
+            val preferred = networks.filter { network ->
+                val caps = cm.getNetworkCapabilities(network)
+                caps != null &&
+                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+            }
+            for (network in preferred) {
+                ipv4Of(network)?.let { return it }
+            }
+            cm.activeNetwork?.let { ipv4Of(it)?.let { ip -> return ip } }
+            for (network in networks) {
+                ipv4Of(network)?.let { return it }
+            }
+        } catch (e: Exception) {
+        }
+        return null
     }
 
     private fun showNotification(id: Int, title: String, body: String) {

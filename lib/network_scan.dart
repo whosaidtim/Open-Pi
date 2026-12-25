@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -32,286 +33,361 @@ const _multicastChannel = MethodChannel('de.whosaidtim.openpi/multicast');
 Future<void> _acquireMulticastLock() async {
   if (!Platform.isAndroid) return;
   try {
+    // Der native Code erwirbt den Lock auf einem Hintergrund-Thread und
+    // antwortet erst, wenn er aktiv ist – mit Timeout, damit die Suche
+    // nie am Lock hängen bleibt.
     await _multicastChannel
         .invokeMethod<bool>('acquire')
-        .timeout(const Duration(seconds: 2));
+        .timeout(const Duration(seconds: 3));
   } catch (_) {
-    // mDNS läuft ggf. auch ohne Lock; der Subnetz-Scan funktioniert trotzdem.
+    // Ohne Lock funktionieren Subnetz- und Hostnamen-Suche trotzdem.
   }
 }
 
 Future<void> _releaseMulticastLock() async {
   if (!Platform.isAndroid) return;
   try {
-    await _multicastChannel.invokeMethod<bool>('release');
+    await _multicastChannel
+        .invokeMethod<bool>('release')
+        .timeout(const Duration(seconds: 2));
   } catch (_) {}
 }
 
-/// Eine echte lokale Netzwerkschnittstelle mit ihrer /24-Basis.
-/// Virtuelle Adapter (WSL, Hyper-V, VPN …) werden aussortiert, damit der
-/// Scan nicht in fremden Subnetzen landet.
+bool _isIpv4(String input) {
+  final parts = input.trim().split('.');
+  if (parts.length != 4) return false;
+  for (final p in parts) {
+    final n = int.tryParse(p);
+    if (n == null || n < 0 || n > 255) return false;
+    if (p.length > 1 && p.startsWith('0')) return false;
+  }
+  return true;
+}
+
+/// Eine ermittelte Netzwerkschnittstelle mit ihrer /24-Basis.
 class _LanInterface {
   const _LanInterface({
-    required this.iface,
+    this.iface,
     required this.address,
     required this.subnetBase,
-    required this.broadcastAddress,
   });
 
-  /// Kann null sein, wenn die Schnittstelle über den UDP-Connect-Trick
-  /// ermittelt wurde (keine Enumeration nötig – wichtig gegen ANR).
   final NetworkInterface? iface;
   final InternetAddress address;
   final String subnetBase;
-  final String broadcastAddress;
+
+  String get broadcastAddress => '$subnetBase.255';
 }
 
-/// Ermittelt die primäre LAN-Schnittstelle (Default-Route) ohne
-/// Interface-Enumeration: unter Android über die WLAN-Info des
-/// Plattform-Kanals, sonst über einen kurzen TCP-Connect, dessen
-/// Quelladresse die lokale Adresse verrät. Das ist schnell und vermeidet
-/// die Enumeration, die auf manchen Android-Geräten den UI-Thread
-/// sekundenlang blockieren kann (ANR-Gefahr).
-Future<_LanInterface?> _primaryLanInterface() async {
-  InternetAddress? addr;
-  // Android: lokale WLAN-Adresse direkt per Plattform-Kanal (kein Enum).
-  if (Platform.isAndroid) {
-    try {
-      final ip = await _multicastChannel
-          .invokeMethod<String>('localIpv4')
-          .timeout(const Duration(seconds: 2));
-      if (ip != null && ip.isNotEmpty) {
-        addr = InternetAddress(ip);
+const _virtualHints = [
+  'vethernet',
+  'hyper-v',
+  'vmware',
+  'virtualbox',
+  'vbox',
+  'docker',
+  'wsl',
+  'tap',
+  'tun',
+  'vpn',
+  'tailscale',
+  'zerotier',
+  'loopback',
+  'rmnet',
+  'ccmni',
+  'pdp',
+  'dummy',
+  'sit',
+  'ip6tnl',
+  'clat',
+  'p2p',
+];
+
+_LanInterface _lanFor(String ip, NetworkInterface? iface) {
+  final parts = ip.split('.');
+  return _LanInterface(
+    iface: iface,
+    address: InternetAddress(ip),
+    subnetBase: '${parts[0]}.${parts[1]}.${parts[2]}',
+  );
+}
+
+/// Ermittelt die zu durchsuchenden /24-Netze. Bevorzugt wird die vom
+/// nativen Android-Code gelieferte WLAN-/Ethernet-Adresse; nur ohne sie
+/// werden die Interfaces aufgezählt (läuft im Hintergrund-Isolat, daher
+/// darf das dort auch etwas dauern).
+Future<List<_LanInterface>> _resolveInterfaces(String? primaryIp) async {
+  if (primaryIp != null && _isIpv4(primaryIp)) {
+    return [_lanFor(primaryIp, null)];
+  }
+  try {
+    final all = await NetworkInterface.list(
+      includeLoopback: false,
+      type: InternetAddressType.IPv4,
+    ).timeout(const Duration(seconds: 4));
+    final candidates = <(_LanInterface, int)>[];
+    for (final iface in all) {
+      final lower = iface.name.toLowerCase();
+      if (_virtualHints.any(lower.contains)) continue;
+      for (final addr in iface.addresses) {
+        if (!_isIpv4(addr.address)) continue;
+        final parts = addr.address.split('.');
+        final a = int.tryParse(parts[0]) ?? -1;
+        final b = int.tryParse(parts[1]) ?? -1;
+        if (a <= 0 || a >= 224 || a == 127) continue;
+        if (a == 169 && b == 254) continue;
+        var score = 0;
+        if (lower.startsWith('wlan') ||
+            lower.startsWith('eth') ||
+            lower.startsWith('en')) {
+          score += 5;
+        }
+        if (a == 192 && b == 168) {
+          score += 30;
+        } else if (a == 10) {
+          score += 20;
+        } else if (a == 172 && b >= 16 && b <= 31) {
+          score += 20;
+        } else {
+          score -= 10;
+        }
+        candidates.add((_lanFor(addr.address, iface), score));
       }
-    } catch (_) {}
-  }
-  // Sonst: TCP-Connect-Trick zu einer öffentlichen Adresse. Der Socket
-  // verrät über sourceAddress seine lokale Adresse der Default-Route.
-  Socket? socket;
-  if (addr == null) {
-    try {
-      socket = await Socket.connect(
-        '8.8.8.8',
-        80,
-        timeout: const Duration(milliseconds: 1500),
-      );
-      addr = socket.address;
-    } catch (_) {
-      addr = null;
-    } finally {
-      socket?.destroy();
     }
-  }
-  try {
-    if (addr == null) return null;
-    final parts = addr.address.split('.');
-    if (parts.length != 4 || addr.isLoopback || addr.address == '0.0.0.0') {
-      return null;
+    if (candidates.isEmpty) return const [];
+    candidates.sort((x, y) => y.$2.compareTo(x.$2));
+    final bestScore = candidates.first.$2;
+    final result = <_LanInterface>[];
+    final usedSubnets = <String>{};
+    for (final (lan, score) in candidates) {
+      if (score < bestScore) break;
+      if (usedSubnets.add(lan.subnetBase)) result.add(lan);
     }
-    final a = int.tryParse(parts[0]) ?? -1;
-    final b = int.tryParse(parts[1]) ?? -1;
-    if (a == 169 && b == 254) return null;
-    final base = '${parts[0]}.${parts[1]}.${parts[2]}';
-    return _LanInterface(
-      iface: null,
-      address: addr,
-      subnetBase: base,
-      broadcastAddress: '$base.255',
-    );
-  } catch (_) {
-    return null;
-  } finally {
-    socket?.destroy();
-  }
-}
-
-Future<List<_LanInterface>> _lanInterfaces() async {
-  // Schnellweg: nur die primäre Schnittstelle (genau das Netz, in dem
-  // der Pi üblicherweise hängt). Enumeration nur als Fallback.
-  final primary = await _primaryLanInterface();
-  if (primary != null) return [primary];
-  try {
-    return await _enumerateLanInterfaces().timeout(const Duration(seconds: 3));
+    return result;
   } catch (_) {
     return const [];
   }
 }
 
-Future<List<_LanInterface>> _enumerateLanInterfaces() async {
-  final interfaces = await NetworkInterface.list(
-    includeLoopback: false,
-    type: InternetAddressType.IPv4,
-  );
-  final bySubnet = <String, _LanInterface>{};
-  final scores = <String, int>{};
+enum _Outcome { found, closed, retry }
 
-  int scoreFor(String name, String address) {
-    final lower = name.toLowerCase();
-    const virtualHints = [
-      'vethernet',
-      'hyper-v',
-      'vmware',
-      'virtualbox',
-      'vbox',
-      'docker',
-      'wsl',
-      'tap',
-      'tun',
-      'vpn',
-      'tailscale',
-      'zerotier',
-      'loopback',
-    ];
-    if (virtualHints.any(lower.contains)) return -1000;
-    final parts = address.split('.');
-    if (parts.length != 4) return -1000;
-    final a = int.tryParse(parts[0]) ?? -1;
-    final b = int.tryParse(parts[1]) ?? -1;
-    if (a == 169 && b == 254) return -1000; // Link-Local ohne DHCP
-    var score = 0;
-    if (a == 192 && b == 168) score += 30;
-    if (a == 10) score += 20;
-    if (a == 172 && b >= 16 && b <= 31) score += 20;
-    if (a == 127) return -1000;
-    return score;
-  }
-
-  for (final iface in interfaces) {
-    for (final addr in iface.addresses) {
-      if (addr.address == '0.0.0.0' || addr.isLoopback) continue;
-      final parts = addr.address.split('.');
-      if (parts.length != 4) continue;
-      final score = scoreFor(iface.name, addr.address);
-      if (score <= -1000) continue;
-      final base = '${parts[0]}.${parts[1]}.${parts[2]}';
-      final existingScore = scores[base];
-      if (existingScore == null || score > existingScore) {
-        scores[base] = score;
-        bySubnet[base] = _LanInterface(
-          iface: iface,
-          address: addr,
-          subnetBase: base,
-          broadcastAddress: '$base.255',
-        );
-      }
-    }
-  }
-  final result = bySubnet.values.toList()
-    ..sort((a, b) {
-      final byScore = (scores[b.subnetBase] ?? 0).compareTo(
-        scores[a.subnetBase] ?? 0,
-      );
-      return byScore != 0
-          ? byScore
-          : a.address.address.compareTo(b.address.address);
-    });
-  return result;
+class _ProbeResult {
+  const _ProbeResult(this.outcome, this.host);
+  final _Outcome outcome;
+  final DiscoveredHost? host;
 }
 
-/// Prüft einen Host: Verbindet sich per TCP und wertet die SSH-Banner aus.
-/// Ein offener Port zählt auch dann als Treffer, wenn (noch) kein Banner
-/// kam – nur ein fremdes Banner wird verworfen.
-Future<DiscoveredHost?> _probeHost(String host, int port, String source) async {
+/// Prüft einen Host auf einem SSH-Port und liefert Ergebnis + Ursache.
+Future<_ProbeResult> _probeHostDetailed(
+  String host,
+  int port,
+  String source, {
+  required int connectTimeoutMs,
+}) async {
   Socket? socket;
   try {
     socket = await Socket.connect(
       host,
       port,
-      // Android/WLAN braucht für ARP + SYN oft deutlich länger als
-      // Ethernet am PC – großzügige Timeouts sind hier entscheidend.
-      timeout: const Duration(milliseconds: 2000),
+      timeout: Duration(milliseconds: connectTimeoutMs),
     );
+  } on SocketException catch (e) {
+    final code = e.osError?.errorCode;
+    // Verbindung abgelehnt: Host antwortet, Port ist aber zu.
+    if (code == 111 || code == 10061 || code == 61) {
+      return const _ProbeResult(_Outcome.closed, null);
+    }
+    return const _ProbeResult(_Outcome.retry, null);
+  } catch (_) {
+    return const _ProbeResult(_Outcome.retry, null);
+  }
+  try {
     var banner = '';
     try {
       final data = await socket.first.timeout(
-        const Duration(milliseconds: 1500),
+        const Duration(milliseconds: 800),
       );
       banner = String.fromCharCodes(data).trim();
     } catch (_) {
       banner = '';
     }
     if (banner.startsWith('SSH-')) {
-      return DiscoveredHost(
-        host: host,
-        port: port,
-        source: source,
-        banner: banner,
+      return _ProbeResult(
+        _Outcome.found,
+        DiscoveredHost(host: host, port: port, source: source, banner: banner),
       );
     }
     if (banner.isEmpty) {
-      return DiscoveredHost(
-        host: host,
-        port: port,
-        source: '$source · Port offen',
+      return _ProbeResult(
+        _Outcome.found,
+        DiscoveredHost(host: host, port: port, source: '$source · Port offen'),
       );
     }
-    return null;
-  } catch (_) {
-    return null;
+    return const _ProbeResult(_Outcome.closed, null);
   } finally {
-    socket?.destroy();
+    socket.destroy();
   }
 }
 
 /// Kompatibilitäts-Wrapper: Liefert nur das SSH-Banner (oder null).
 Future<String?> probeSshBanner(String host, int port) async {
-  final found = await _probeHost(host, port, 'Probe');
-  final banner = found?.banner;
+  final result = await _probeHostDetailed(
+    host,
+    port,
+    'Probe',
+    connectTimeoutMs: 1500,
+  );
+  final banner = result.host?.banner;
   return (banner != null && banner.startsWith('SSH-')) ? banner : null;
 }
 
-Future<List<DiscoveredHost>> _probeHosts(
-  Iterable<String> hosts,
-  int port,
-  String source,
-  void Function(DiscoveredHost) onFound,
-  bool Function() isCancelled, {
-  void Function(int scanned, int total)? onProgress,
-}) async {
-  final found = <DiscoveredHost>[];
-  final hostList = hosts.toList();
-  // Klein halten: Viele gleichzeitige Connects werden von Routern/Stacks
-  // und SSH-Servern (MaxStartups) verworfen – der Scan würde sonst
-  // selbst vorhandene Pis übersehen.
-  const batchSize = 10;
-  var scanned = 0;
-  for (var start = 0; start < hostList.length; start += batchSize) {
-    if (isCancelled()) break;
-    final batch = hostList.skip(start).take(batchSize).toList();
-    // Harte Obergrenze pro Batch: Selbst wenn einzelne Sockets auf
-    // Android im ARP-/Connect-Zustand hängen bleiben sollten, läuft
-    // der Fortschritt weiter und der Scan hängt niemals bei 0 fest.
-    final results = await Future.wait(
-      batch.map(
-        (h) => _probeHost(
-          h,
-          port,
-          source,
-        ).timeout(const Duration(seconds: 5), onTimeout: () => null),
-      ),
-    ).timeout(const Duration(seconds: 6), onTimeout: () => []);
-    scanned += batch.length;
-    onProgress?.call(scanned, hostList.length);
-    // Deduplizierung erfolgt ausschließlich im zentralen add()-Callback
-    // von scanNetwork – hier nichts vormerken, sonst würde jeder Treffer
-    // dort als „schon gesehen“ verworfen.
-    for (final result in results) {
-      if (result != null) {
-        found.add(result);
-        onFound(result);
-      }
+/// Zustand eines laufenden Scans inklusive Deduplizierung.
+class _ScanState {
+  _ScanState(this.send);
+
+  final void Function(Map<String, Object?> message) send;
+  final Set<String> seen = {};
+  final Map<String, _Outcome> outcomes = {};
+
+  void add(DiscoveredHost host) {
+    if (seen.add(host.key)) {
+      send({
+        'type': 'found',
+        'host': host.host,
+        'port': host.port,
+        'source': host.source,
+        'banner': host.banner,
+      });
     }
   }
-  return found;
+
+  void progress(String status, int scanned, int total) {
+    send({
+      'type': 'progress',
+      'status': status,
+      'scanned': scanned,
+      'total': total,
+    });
+  }
 }
 
-/// IPv4-Adressen und Hostnamen über mDNS (Bonjour) ermitteln.
-/// Für jede echte Netzwerkschnittstelle wird ein eigener Socket an die
-/// jeweilige lokale Adresse gebunden (damit Abfrage und Antwort über das
-/// richtige Netz laufen) und an die Multicast-Gruppe sowie ans
-/// Subnetz-Broadcast gesendet.
-Future<({Set<String> ips, Set<String> names})> _mdnsDiscovery(
+/// Prüft eine Hostliste in Batches. Jede Einzelprüfung ist zusätzlich
+/// hart begrenzt, sodass ein Batch immer zügig abgeschlossen wird.
+Future<void> _probeList(
+  List<String> hosts,
+  int port,
+  String source,
+  _ScanState state, {
+  required int concurrency,
+  required int connectTimeoutMs,
+  required bool Function() isCancelled,
+  void Function(int done, int total)? onProgress,
+}) async {
+  if (hosts.isEmpty) return;
+  final hardLimit = Duration(milliseconds: connectTimeoutMs + 700);
+  var done = 0;
+  for (var i = 0; i < hosts.length; i += concurrency) {
+    if (isCancelled()) return;
+    final batch = hosts.sublist(i, min(i + concurrency, hosts.length));
+    final results = await Future.wait(
+      batch.map((h) async {
+        final result =
+            await _probeHostDetailed(
+              h,
+              port,
+              source,
+              connectTimeoutMs: connectTimeoutMs,
+            ).timeout(
+              hardLimit,
+              onTimeout: () => const _ProbeResult(_Outcome.retry, null),
+            );
+        return (host: h, result: result);
+      }),
+    );
+    for (final item in results) {
+      state.outcomes[item.host] = item.result.outcome;
+      final host = item.result.host;
+      if (host != null) state.add(host);
+    }
+    done += batch.length;
+    onProgress?.call(done, hosts.length);
+  }
+}
+
+Future<Set<String>> _resolveSeedHosts(
+  List<String> seeds,
+  Set<String> exclude,
+) async {
+  final ips = <String>{};
+  await Future.wait(
+    seeds.map((seed) async {
+      final trimmed = seed.trim();
+      if (trimmed.isEmpty) return;
+      if (_isIpv4(trimmed)) {
+        if (!exclude.contains(trimmed)) ips.add(trimmed);
+        return;
+      }
+      try {
+        final addresses = await InternetAddress.lookup(trimmed)
+            .timeout(const Duration(milliseconds: 1200));
+        for (final a in addresses) {
+          if (a.type == InternetAddressType.IPv4 &&
+              !a.isLoopback &&
+              !exclude.contains(a.address)) {
+            ips.add(a.address);
+          }
+        }
+      } catch (_) {}
+    }),
+  );
+  return ips;
+}
+
+/// Bekannte `.local`-Namen auflösen und die Treffer prüfen.
+Future<void> _hostnamePhase(
+  _ScanState state,
+  int port,
+  bool Function() isCancelled,
+) async {
+  const names = [
+    'raspberrypi.local',
+    'garage.pi.local',
+    'openpi.local',
+    'pi.local',
+  ];
+  final ips = <String>{};
+  await Future.wait(
+    names.map((name) async {
+      try {
+        final addresses = await InternetAddress.lookup(name)
+            .timeout(const Duration(milliseconds: 1600));
+        for (final a in addresses) {
+          if (a.type == InternetAddressType.IPv4 && !a.isLoopback) {
+            ips.add(a.address);
+          }
+        }
+      } catch (_) {}
+    }),
+  );
+  if (ips.isEmpty || isCancelled()) return;
+  await _probeList(
+    ips.toList(),
+    port,
+    'Hostname',
+    state,
+    concurrency: 8,
+    connectTimeoutMs: 900,
+    isCancelled: isCancelled,
+  );
+}
+
+/// Klassische mDNS-Abfrage per Multicast (und Broadcast als Hilfe auf
+/// manchen Android-Geräten). Alle Sockets werden auf einem freien
+/// Quellport gebunden, damit Avahi/Bonjour als Unicast-Antwort antworten.
+Future<void> _mdnsMulticastPhase(
   List<_LanInterface> interfaces,
+  _ScanState state,
+  int port,
   bool Function() isCancelled,
 ) async {
   final ips = <String>{};
@@ -320,7 +396,7 @@ Future<({Set<String> ips, Set<String> names})> _mdnsDiscovery(
   final subs = <StreamSubscription<RawSocketEvent>>[];
   final multicast = InternetAddress('224.0.0.251');
 
-  void listen(RawDatagramSocket socket) {
+  void attach(RawDatagramSocket socket) {
     subs.add(
       socket.listen((event) {
         if (event != RawSocketEvent.read) return;
@@ -330,6 +406,10 @@ Future<({Set<String> ips, Set<String> names})> _mdnsDiscovery(
           final parsed = parseMdnsResponses(datagram.data);
           ips.addAll(parsed.ips);
           names.addAll(parsed.names);
+          final addr = datagram.address;
+          if (addr.type == InternetAddressType.IPv4 && !addr.isLoopback) {
+            ips.add(addr.address);
+          }
         } catch (_) {}
       }),
     );
@@ -342,34 +422,29 @@ Future<({Set<String> ips, Set<String> names})> _mdnsDiscovery(
         0,
       ).timeout(const Duration(seconds: 2));
       sockets.add(socket);
-      listen(socket);
+      attach(socket);
       try {
-        final all = await NetworkInterface.list(
-          includeLoopback: false,
-          type: InternetAddressType.IPv4,
-        );
-        for (final iface in all) {
-          try {
-            socket.joinMulticast(multicast, iface);
-          } catch (_) {}
-        }
+        socket.joinMulticast(multicast);
       } catch (_) {}
     } else {
       for (final lan in interfaces) {
-        RawDatagramSocket socket;
+        RawDatagramSocket? socket;
         try {
-          socket = await RawDatagramSocket.bind(
-            lan.address,
-            5353,
-          ).timeout(const Duration(seconds: 2));
-        } catch (_) {
           socket = await RawDatagramSocket.bind(
             lan.address,
             0,
           ).timeout(const Duration(seconds: 2));
+        } catch (_) {
+          try {
+            socket = await RawDatagramSocket.bind(
+              InternetAddress.anyIPv4,
+              0,
+            ).timeout(const Duration(seconds: 2));
+          } catch (_) {}
         }
+        if (socket == null) continue;
         sockets.add(socket);
-        listen(socket);
+        attach(socket);
         try {
           final iface = lan.iface;
           if (iface != null) {
@@ -380,11 +455,12 @@ Future<({Set<String> ips, Set<String> names})> _mdnsDiscovery(
         } catch (_) {}
       }
     }
+    if (sockets.isEmpty) return;
 
     final queries = <(String, int)>[
-      ('_ssh._tcp.local', 12), // PTR
-      ('_ssh._tcp.local', 33), // SRV
-      ('raspberrypi.local', 1), // A
+      ('_ssh._tcp.local', 12),
+      ('_ssh._tcp.local', 33),
+      ('raspberrypi.local', 1),
       ('garage.pi.local', 1),
       ('openpi.local', 1),
     ];
@@ -392,26 +468,20 @@ Future<({Set<String> ips, Set<String> names})> _mdnsDiscovery(
       if (isCancelled()) break;
       for (final (name, type) in queries) {
         final packet = buildMdnsQuery(name, type);
-        for (var i = 0; i < sockets.length; i++) {
-          final socket = sockets[i];
+        for (final socket in sockets) {
           try {
             socket.send(packet, multicast, 5353);
           } catch (_) {}
-          if (interfaces.isNotEmpty && i < interfaces.length) {
+          for (final lan in interfaces) {
             try {
-              socket.send(
-                packet,
-                InternetAddress(interfaces[i].broadcastAddress),
-                5353,
-              );
+              socket.send(packet, InternetAddress(lan.broadcastAddress), 5353);
             } catch (_) {}
           }
         }
       }
-      await Future<void>.delayed(const Duration(milliseconds: 900));
+      await Future<void>.delayed(const Duration(milliseconds: 650));
     }
   } catch (_) {
-    // Ohne mDNS bleibt der Subnetz-Scan als Fallback.
   } finally {
     for (final sub in subs) {
       await sub.cancel();
@@ -420,9 +490,404 @@ Future<({Set<String> ips, Set<String> names})> _mdnsDiscovery(
       socket.close();
     }
   }
-  return (ips: ips, names: names);
+
+  // Hostnamen aus den Antworten (PTR/SRV/CNAME) in Adressen auflösen.
+  final hostNames = names
+      .where(
+        (n) => n.endsWith('.local') && !n.startsWith('_') && !n.contains('._'),
+      )
+      .toSet();
+  if (hostNames.isNotEmpty && !isCancelled()) {
+    await Future.wait(
+      hostNames.map((name) async {
+        try {
+          final addresses = await InternetAddress.lookup(name)
+              .timeout(const Duration(milliseconds: 1200));
+          for (final a in addresses) {
+            if (a.type == InternetAddressType.IPv4 && !a.isLoopback) {
+              ips.add(a.address);
+            }
+          }
+        } catch (_) {}
+      }),
+    );
+  }
+  if (ips.isEmpty || isCancelled()) return;
+  await _probeList(
+    ips.toList(),
+    port,
+    'mDNS',
+    state,
+    concurrency: 8,
+    connectTimeoutMs: 900,
+    isCancelled: isCancelled,
+  );
 }
 
+/// Schneller mDNS-Sweep: schickt an jede Adresse des /24 eine
+/// Unicast-mDNS-Anfrage. Geräte mit mDNS-Responder (üblicherweise auch
+/// der Pi mit Avahi) antworten innerhalb von Millisekunden – lange bevor
+/// der TCP-Scan bei ihnen ankommt. Ausgewertet wird die Absenderadresse.
+Future<void> _unicastSweepPhase(
+  List<_LanInterface> interfaces,
+  _ScanState state,
+  int port,
+  bool Function() isCancelled,
+) async {
+  final hosts = <String>{};
+  for (final lan in interfaces) {
+    for (var i = 1; i <= 254; i++) {
+      final ip = '${lan.subnetBase}.$i';
+      if (ip != lan.address.address) hosts.add(ip);
+    }
+  }
+  if (hosts.isEmpty) return;
+
+  RawDatagramSocket? socket;
+  StreamSubscription<RawSocketEvent>? sub;
+  final responders = <String>{};
+  try {
+    socket = await RawDatagramSocket.bind(
+      InternetAddress.anyIPv4,
+      0,
+    ).timeout(const Duration(seconds: 2));
+    sub = socket.listen((event) {
+      if (event != RawSocketEvent.read) return;
+      final datagram = socket?.receive();
+      if (datagram == null) return;
+      final addr = datagram.address;
+      if (addr.type == InternetAddressType.IPv4 && !addr.isLoopback) {
+        responders.add(addr.address);
+      }
+    });
+    final packets = [
+      buildMdnsQuery('_ssh._tcp.local', 12),
+      buildMdnsQuery('raspberrypi.local', 1),
+    ];
+    for (final host in hosts) {
+      if (isCancelled()) break;
+      final target = InternetAddress(host);
+      for (final packet in packets) {
+        try {
+          socket.send(packet, target, 5353);
+        } catch (_) {}
+      }
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 1300));
+  } catch (_) {
+  } finally {
+    await sub?.cancel();
+    socket?.close();
+  }
+  if (responders.isEmpty || isCancelled()) return;
+  await _probeList(
+    responders.toList(),
+    port,
+    'mDNS-Antwort',
+    state,
+    concurrency: 8,
+    connectTimeoutMs: 900,
+    isCancelled: isCancelled,
+  );
+}
+
+/// TCP-Scan des eigenen /24-Netzes. Erst ein schneller Durchlauf mit
+/// kurzem Timeout (findet antwortende Geräte in wenigen Sekunden), und
+/// nur falls dabei kein SSH-Host gefunden wurde, ein gründlicher zweiter
+/// Durchlauf mit längerem Timeout für die übrigen Adressen.
+Future<void> _tcpSweepPhase(
+  List<_LanInterface> interfaces,
+  _ScanState state,
+  int port,
+  bool Function() isCancelled,
+) async {
+  if (interfaces.isEmpty) return;
+  final ownIps = interfaces.map((i) => i.address.address).toSet();
+  final hosts = <String>[];
+  for (final lan in interfaces) {
+    for (var i = 1; i <= 254; i++) {
+      final ip = '${lan.subnetBase}.$i';
+      if (!ownIps.contains(ip)) hosts.add(ip);
+    }
+  }
+  if (hosts.isEmpty) return;
+  final label = interfaces.length == 1
+      ? 'Durchsuche ${interfaces.first.subnetBase}.0/24 …'
+      : 'Durchsuche ${interfaces.map((i) => '${i.subnetBase}.0/24').join(', ')} …';
+
+  await _probeList(
+    hosts,
+    port,
+    'Netzwerk-Scan',
+    state,
+    concurrency: 20,
+    connectTimeoutMs: 900,
+    isCancelled: isCancelled,
+    onProgress: (done, total) => state.progress(label, done, total),
+  );
+  if (isCancelled()) return;
+  if (state.seen.isNotEmpty) return;
+
+  // Zweiter, gründlicher Durchlauf nur, wenn noch kein SSH-Host gefunden
+  // wurde – fängt langsam antwortende Geräte (träges WLAN/ARP) ein.
+  final retryHosts = hosts
+      .where(
+        (h) =>
+            state.outcomes[h] != _Outcome.closed &&
+            state.outcomes[h] != _Outcome.found,
+      )
+      .toList();
+  if (retryHosts.isEmpty) return;
+  await _probeList(
+    retryHosts,
+    port,
+    'Netzwerk-Scan',
+    state,
+    concurrency: 12,
+    connectTimeoutMs: 1800,
+    isCancelled: isCancelled,
+    onProgress: (done, total) =>
+        state.progress('Zweiter Durchlauf – gründlicher …', done, total),
+  );
+}
+
+/// Kompletter Scanablauf, aufrufbar im Hintergrund-Isolat oder (falls das
+/// Isolat nicht startet) lokal als Fallback.
+Future<void> _runScan({
+  required void Function(Map<String, Object?> message) send,
+  required int port,
+  required String? primaryIp,
+  required List<String> seedHosts,
+  required bool Function() isCancelled,
+}) async {
+  send({'type': 'started'});
+  final state = _ScanState(send);
+  try {
+    final interfaces = await _resolveInterfaces(primaryIp);
+    if (interfaces.isEmpty) {
+      state.progress(
+        'Keine lokale Schnittstelle gefunden – prüfe Hostnamen und mDNS …',
+        0,
+        0,
+      );
+    } else {
+      state.progress(
+        'Suche im Netz ${interfaces.map((i) => '${i.subnetBase}.0/24').join(', ')} …',
+        0,
+        0,
+      );
+    }
+
+    // 1) Bereits bekannte Hosts (gespeicherte Geräte, eingetippte Adresse)
+    //    sofort prüfen – der eigene Pi ist damit meist in <1 Sekunde da.
+    final ownIps = interfaces.map((i) => i.address.address).toSet();
+    final seedIps = await _resolveSeedHosts(seedHosts, ownIps);
+    if (seedIps.isNotEmpty && !isCancelled()) {
+      state.progress('Prüfe gespeicherte Geräte …', 0, 0);
+      await _probeList(
+        seedIps.toList(),
+        port,
+        'Gespeichertes Gerät',
+        state,
+        concurrency: 8,
+        connectTimeoutMs: 1000,
+        isCancelled: isCancelled,
+      );
+    }
+
+    Future<void> safe(Future<void> Function() task, Duration limit) async {
+      try {
+        await task().timeout(limit, onTimeout: () {});
+      } catch (_) {}
+    }
+
+    // 2) mDNS, Hostnamen, UDP-Sweep und TCP-Scan parallel.
+    await Future.wait([
+      safe(
+        () => _hostnamePhase(state, port, isCancelled),
+        const Duration(seconds: 15),
+      ),
+      safe(
+        () => _mdnsMulticastPhase(interfaces, state, port, isCancelled),
+        const Duration(seconds: 15),
+      ),
+      safe(
+        () => _unicastSweepPhase(interfaces, state, port, isCancelled),
+        const Duration(seconds: 15),
+      ),
+      safe(
+        () => _tcpSweepPhase(interfaces, state, port, isCancelled),
+        const Duration(seconds: 80),
+      ),
+    ]);
+  } catch (e) {
+    send({'type': 'error', 'message': '$e'});
+  } finally {
+    send({'type': 'done'});
+  }
+}
+
+Future<void> _scanIsolateEntry(Map<String, Object?> args) async {
+  final sendPort = args['sendPort'] as SendPort;
+  await _runScan(
+    send: sendPort.send,
+    port: args['port'] as int,
+    primaryIp: args['primaryIp'] as String?,
+    seedHosts: (args['seedHosts'] as List?)?.cast<String>() ?? const [],
+    isCancelled: () => false,
+  );
+}
+
+/// Sucht SSH-Server im lokalen Netz. Der komplette Scan (DNS, mDNS,
+/// UDP-Sweep, TCP-Prüfungen) läuft in einem Hintergrund-Isolat, damit
+/// die Oberfläche reaktionsfähig bleibt. Die Oberfläche erhält nur
+/// kleine Fortschritts- und Fund-Nachrichten.
+Future<List<DiscoveredHost>> scanNetwork({
+  required void Function(DiscoveredHost) onFound,
+  required bool Function() isCancelled,
+  int port = 22,
+  List<String> seedHosts = const [],
+  void Function(String status, int scanned, int total)? onProgress,
+}) async {
+  final found = <DiscoveredHost>[];
+  final seen = <String>{};
+
+  void add(DiscoveredHost host) {
+    if (seen.add(host.key)) {
+      found.add(host);
+      onFound(host);
+    }
+  }
+
+  onProgress?.call('Suche läuft…', 0, 0);
+  await _acquireMulticastLock();
+
+  String? primaryIp;
+  if (Platform.isAndroid) {
+    try {
+      primaryIp = await _multicastChannel
+          .invokeMethod<String>('localIpv4')
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {}
+  }
+
+  final receivePort = ReceivePort();
+  Isolate? isolate;
+  StreamSubscription<dynamic>? sub;
+  Timer? cancelTimer;
+
+  void handleMessage(dynamic message) {
+    if (message is! Map) return;
+    switch (message['type']) {
+      case 'found':
+        add(
+          DiscoveredHost(
+            host: message['host'] as String,
+            port: (message['port'] as num).toInt(),
+            source: message['source'] as String,
+            banner: message['banner'] as String?,
+          ),
+        );
+      case 'progress':
+        onProgress?.call(
+          message['status'] as String,
+          (message['scanned'] as num).toInt(),
+          (message['total'] as num).toInt(),
+        );
+    }
+  }
+
+  try {
+    void startWatchdog() {
+      cancelTimer?.cancel();
+      cancelTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+        if (isCancelled()) {
+          isolate?.kill(priority: Isolate.immediate);
+        }
+      });
+    }
+
+    startWatchdog();
+    try {
+      isolate = await Isolate.spawn(_scanIsolateEntry, <String, Object?>{
+        'sendPort': receivePort.sendPort,
+        'port': port,
+        'primaryIp': primaryIp,
+        'seedHosts': seedHosts,
+      }).timeout(const Duration(seconds: 4));
+    } catch (_) {
+      isolate = null;
+    }
+
+    if (isolate == null) {
+      await _runScan(
+        send: handleMessage,
+        port: port,
+        primaryIp: primaryIp,
+        seedHosts: seedHosts,
+        isCancelled: isCancelled,
+      );
+      return found..sort((a, b) => _compareHosts(a.host, b.host));
+    }
+
+    final ready = Completer<void>();
+    final done = Completer<void>();
+    sub = receivePort.listen((dynamic message) {
+      if (message is Map) {
+        if (!ready.isCompleted) ready.complete();
+        if (message['type'] == 'done' && !done.isCompleted) {
+          done.complete();
+          return;
+        }
+      }
+      handleMessage(message);
+    });
+
+    var handshakeOk = false;
+    try {
+      await ready.future.timeout(const Duration(seconds: 5));
+      handshakeOk = true;
+    } on TimeoutException {
+      handshakeOk = false;
+    }
+
+    if (!handshakeOk) {
+      // Isolat antwortet nicht (z. B. im Debugger pausiert) – lokal
+      // weiterscannen, damit die Suche nie still stehen bleibt.
+      await sub.cancel();
+      sub = null;
+      isolate.kill(priority: Isolate.immediate);
+      isolate = null;
+      await _runScan(
+        send: handleMessage,
+        port: port,
+        primaryIp: primaryIp,
+        seedHosts: seedHosts,
+        isCancelled: isCancelled,
+      );
+    } else {
+      try {
+        await done.future.timeout(const Duration(seconds: 95));
+      } on TimeoutException {
+        isolate.kill(priority: Isolate.immediate);
+        if (!isCancelled()) {
+          onProgress?.call('Suchzeit abgelaufen.', 0, 0);
+        }
+      }
+    }
+  } finally {
+    cancelTimer?.cancel();
+    await sub?.cancel();
+    isolate?.kill(priority: Isolate.immediate);
+    receivePort.close();
+    await _releaseMulticastLock();
+  }
+
+  found.sort((a, b) => _compareHosts(a.host, b.host));
+  return found;
+}
+
+/// Baut eine mDNS-Anfrage (kein Antwortpaket nötig).
 Uint8List buildMdnsQuery(String name, int type) {
   final builder = BytesBuilder();
   final header = ByteData(12);
@@ -437,7 +902,7 @@ Uint8List buildMdnsQuery(String name, int type) {
   builder.addByte(0);
   final tail = ByteData(4)
     ..setUint16(0, type)
-    ..setUint16(2, 0x8001); // IN + Cache-Flush-Bit (Unicast-Antwort erlaubt)
+    ..setUint16(2, 0x8001); // IN + QU-Bit (Unicast-Antwort erbeten)
   builder.add(tail.buffer.asUint8List());
   return builder.toBytes();
 }
@@ -500,7 +965,6 @@ Uint8List buildMdnsQuery(String name, int type) {
       final target = _readDnsName(data, rdataStart).name;
       if (target.isNotEmpty) names.add(target);
     } else if (type == 33 && rdlen > 6) {
-      // SRV: Priority(2) + Weight(2) + Port(2) + Zielname
       final target = _readDnsName(data, rdataStart + 6).name;
       if (target.isNotEmpty) names.add(target);
     }
@@ -525,216 +989,4 @@ int _compareHosts(String a, String b) {
   final ka = key(a);
   final kb = key(b);
   return (ka != 0 && kb != 0) ? ka.compareTo(kb) : a.compareTo(b);
-}
-
-/// Liest die ARP-Nachbartabelle (`/proc/net/arp`), falls lesbar. Die
-/// darin gelisteten Hosts sind im lokalen Netz tatsächlich aktiv – der
-/// Pi ist darunter meist schon nach kurzem Handy-Betrieb zu finden,
-/// lange bevor der komplette /24-Scan bis zu ihm vorgedrungen ist.
-Future<Set<String>> _arpNeighborIps(Set<String> subnetBases) async {
-  final result = <String>{};
-  if (subnetBases.isEmpty) return result;
-  try {
-    // Kein exists() vorher: Auf modernen Android-Versionen verweigert
-    // SELinux den Zugriff auf /proc/net/arp, und die Prüfung kann dort
-    // hängen bleiben. Hartes Timeout auf dem Lesen selbst schützt davor.
-    final lines = await File('/proc/net/arp')
-        .readAsLines()
-        .timeout(const Duration(seconds: 1));
-    for (final line in lines.skip(1)) {
-      final parts = line
-          .trim()
-          .split(RegExp(r'\s+'))
-          .where((p) => p.isNotEmpty)
-          .toList();
-      if (parts.length < 6) continue;
-      final ip = parts[0];
-      final flags = parts[2];
-      if (flags == '0x0') continue;
-      final ipParts = ip.split('.');
-      if (ipParts.length != 4) continue;
-      final base = '${ipParts[0]}.${ipParts[1]}.${ipParts[2]}';
-      if (subnetBases.contains(base)) result.add(ip);
-    }
-  } catch (_) {}
-  return result;
-}
-
-/// Führt die drei Suchphasen parallel aus. Alle Wartezeiten sind
-/// asynchron und mit Timeouts abgesichert, sodass die Oberfläche
-/// währenddessen reaktionsfähig bleibt.
-Future<void> _scanPhases({
-  required List<_LanInterface> interfaces,
-  required int port,
-  required void Function(DiscoveredHost) add,
-  required bool Function() isCancelled,
-  void Function(String status, int scanned, int total)? onProgress,
-}) async {
-  onProgress?.call(
-    interfaces.isEmpty
-        ? 'Keine lokale Schnittstelle ermittelt – prüfe mDNS und Hostnamen …'
-        : 'Durchsuche ${interfaces.map((i) => '${i.subnetBase}.0/24').join(', ')} und mDNS …',
-    0,
-    0,
-  );
-
-  Future<void> mdnsPhase() async {
-    try {
-      final result = await _mdnsDiscovery(interfaces, isCancelled);
-      if (isCancelled()) return;
-      final candidates = <String>{...result.ips};
-      for (final name in result.names) {
-        candidates.add(name);
-        try {
-          final addresses = await InternetAddress.lookup(name)
-              .timeout(const Duration(milliseconds: 1200));
-          for (final a in addresses) {
-            if (a.type == InternetAddressType.IPv4) {
-              candidates.add(a.address);
-            }
-          }
-        } catch (_) {}
-      }
-      if (candidates.isNotEmpty && !isCancelled()) {
-        await _probeHosts(candidates, port, 'mDNS', add, isCancelled);
-      }
-    } catch (_) {}
-  }
-
-  Future<void> namesPhase() async {
-    try {
-      const names = [
-        'raspberrypi.local',
-        'garage.pi.local',
-        'openpi.local',
-        'pi.local',
-      ];
-      final candidates = <String>{...names};
-      await Future.wait(
-        names.map((name) async {
-          try {
-            final addresses = await InternetAddress.lookup(name)
-                .timeout(const Duration(seconds: 2));
-            for (final a in addresses) {
-              if (a.type == InternetAddressType.IPv4) {
-                candidates.add(a.address);
-              }
-            }
-          } catch (_) {}
-        }),
-      );
-      if (!isCancelled()) {
-        await _probeHosts(candidates, port, 'Hostname', add, isCancelled);
-      }
-    } catch (_) {}
-  }
-
-  Future<void> subnetPhase() async {
-    try {
-      final own = interfaces.map((i) => i.address.address).toSet();
-      var total = 0;
-      final hostsPerSubnet = <String, List<String>>{};
-      for (final lan in interfaces) {
-        final hosts = [
-          for (var i = 1; i <= 254; i++)
-            if (!own.contains('${lan.subnetBase}.$i')) '${lan.subnetBase}.$i',
-        ];
-        hostsPerSubnet[lan.subnetBase] = hosts;
-        total += hosts.length;
-      }
-      if (interfaces.isNotEmpty) {
-        onProgress?.call(
-          'Durchsuche ${interfaces.first.subnetBase}.0/24 …',
-          0,
-          total,
-        );
-      }
-      // Zuerst die Hosts aus der ARP-Tabelle prüfen – der Pi ist dort
-      // meist schon gelistet und wird nicht erst nach Dutzenden toten
-      // Adressen erreicht.
-      final arpIps = await _arpNeighborIps(
-        interfaces.map((i) => i.subnetBase).toSet(),
-      );
-      if (arpIps.isNotEmpty && !isCancelled()) {
-        await _probeHosts(arpIps, port, 'ARP-Cache', add, isCancelled);
-      }
-      var scannedBefore = 0;
-      for (final lan in interfaces) {
-        if (isCancelled()) break;
-        final hosts = hostsPerSubnet[lan.subnetBase] ?? const <String>[];
-        await _probeHosts(
-          hosts,
-          port,
-          'Netzwerk-Scan',
-          add,
-          isCancelled,
-          onProgress: (scanned, _) => onProgress?.call(
-            'Durchsuche ${lan.subnetBase}.0/24 …',
-            scannedBefore + scanned,
-            total,
-          ),
-        );
-        scannedBefore += hosts.length;
-      }
-    } catch (_) {}
-  }
-
-  // Jede Phase hat eine harte Obergrenze, damit der Scan niemals
-  // endlos läuft.
-  await Future.wait([
-    mdnsPhase().timeout(const Duration(seconds: 30)),
-    namesPhase().timeout(const Duration(seconds: 25)),
-    subnetPhase().timeout(const Duration(seconds: 110)),
-  ]);
-}
-
-/// Sucht SSH-Server im lokalen Netz. Alle drei Wege laufen parallel:
-/// mDNS, bekannte `.local`-Namen und der Subnetz-Scan des primären
-/// /24-Netzes.
-///
-/// Bewusst auf dem aktuellen Isolat: Alle Wartezeiten sind asynchron
-/// (Sockets, DNS, UDP) mit harten Timeouts abgesichert, sodass die
-/// Oberfläche frei bleibt; ein Hintergrund-Isolat wurde verworfen, weil
-/// es in Android-Debug-Sitzungen pausiert starten und den Scan still
-/// aufhalten kann. Die Interface-Enumeration läuft nur als Fallback,
-/// wenn keine primäre Schnittstelle ermittelt werden konnte.
-Future<List<DiscoveredHost>> scanNetwork({
-  required void Function(DiscoveredHost) onFound,
-  required bool Function() isCancelled,
-  int port = 22,
-  void Function(String status, int scanned, int total)? onProgress,
-}) async {
-  final found = <DiscoveredHost>[];
-  final seen = <String>{};
-
-  void add(DiscoveredHost host) {
-    if (seen.add(host.key)) {
-      found.add(host);
-      onFound(host);
-    }
-  }
-
-  onProgress?.call('Suche läuft…', 0, 0);
-  await _acquireMulticastLock();
-  try {
-    _LanInterface? primary;
-    try {
-      primary = await _primaryLanInterface();
-    } catch (_) {}
-    final interfaces = primary != null
-        ? [primary]
-        : await _lanInterfaces().catchError((_) => <_LanInterface>[]);
-    await _scanPhases(
-      interfaces: interfaces,
-      port: port,
-      add: add,
-      isCancelled: isCancelled,
-      onProgress: onProgress,
-    );
-  } finally {
-    await _releaseMulticastLock();
-  }
-
-  found.sort((a, b) => _compareHosts(a.host, b.host));
-  return found;
 }

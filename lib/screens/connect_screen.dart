@@ -240,8 +240,13 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _scanProgress = null;
     });
     try {
+      final seedHosts = <String>[
+        for (final profile in session.profiles) profile.host,
+        if (_host.text.trim().isNotEmpty) _host.text.trim(),
+      ];
       final results = await scanNetwork(
         port: int.tryParse(_port.text.trim()) ?? 22,
+        seedHosts: seedHosts,
         isCancelled: () => _cancelScan,
         onFound: (host) {
           if (!mounted) return;
